@@ -1,0 +1,47 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Install build deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install -q -r requirements-build.txt
+
+      - name: Build
+        run: |
+          # Cria venv para build.sh se necessário, mas roda direto
+          PYTHON=$(which python)
+          $PYTHON -m PyInstaller --noconfirm --clean narrar.spec
+          mkdir -p dist/narrar/{entrada,texto,saida,vozes}
+          cp -r config dist/narrar/ 2>/dev/null || true
+          cp vozes/*.onnx vozes/*.onnx.json dist/narrar/vozes/ 2>/dev/null || true
+          cp README.md dist/narrar/ 2>/dev/null || true
+          # Embutida já vai no binary via spec, mas copia extras
+          tar -czf narrar-linux.tar.gz -C dist narrar
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v1
+        with:
+          files: narrar-linux.tar.gz
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
