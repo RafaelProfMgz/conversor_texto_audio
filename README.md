@@ -165,3 +165,4 @@ narração, então cena com muita fala trocada fica difícil de acompanhar. Velo
 o `espeak`, mas a prosódia às vezes escorrega em número e sigla.
 # conversor_texto_audio
 # conversor_texto_audio
+# conversor_texto_audio
