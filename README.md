@@ -164,3 +164,4 @@ narração, então cena com muita fala trocada fica difícil de acompanhar. Velo
 — para acelerar, use o próprio player. E é TTS neural, não voz humana: soa bem melhor que
 o `espeak`, mas a prosódia às vezes escorrega em número e sigla.
 # conversor_texto_audio
+# conversor_texto_audio
