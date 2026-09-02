@@ -1,0 +1,104 @@
+"""Onde as coisas moram e o que está configurado.
+
+Único lugar do app que sabe de caminho e de arquivo de configuração. Os outros
+módulos pedem aqui em vez de montar caminho na mão.
+"""
+import json
+from pathlib import Path
+
+from . import plataforma
+
+# Ao lado do executável quando congelado; a raiz do projeto quando rodando do fonte.
+RAIZ = plataforma.pasta_do_app()
+
+ENTRADA = RAIZ / "entrada"   # PDFs, .md e .txt que você quer ouvir
+TEXTO = RAIZ / "texto"       # o texto limpo que saiu da extração
+SAIDA = RAIZ / "saida"       # os .mp3 prontos
+VOZES = RAIZ / "vozes"       # os modelos do Piper
+CONFIG = RAIZ / "config"
+
+PADRAO = {
+    "voz": "faber",
+    "qualidade_mp3": 4,
+    "formato": "mp3",
+    "aplicar_pronuncia": True,
+}
+
+
+def config() -> dict:
+    """Config do app, com os valores padrão preenchendo o que faltar."""
+    arq = CONFIG / "config.json"
+    dados = dict(PADRAO)
+    if arq.exists():
+        dados.update(json.loads(arq.read_text(encoding="utf-8")))
+    return dados
+
+
+def salvar_config(dados: dict) -> None:
+    CONFIG.mkdir(exist_ok=True)
+    (CONFIG / "config.json").write_text(
+        json.dumps(dados, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+
+
+PRONUNCIA_PADRAO = {
+    "MCP": "eme cê pê",
+    "CSV": "cê ésse vê",
+    "PDF": "pê dê éfe",
+}
+
+
+def pronuncia() -> dict[str, str]:
+    """Tabela de substituição aplicada antes de falar.
+
+    Serve para nome próprio que a voz pt-BR erra: a chave é como está escrito no
+    texto, o valor é como deve ser falado.
+    """
+    arq = CONFIG / "pronuncia.json"
+    if not arq.exists():                    # primeira execução: cria um exemplo
+        CONFIG.mkdir(parents=True, exist_ok=True)
+        arq.write_text(json.dumps(PRONUNCIA_PADRAO, ensure_ascii=False, indent=2) + "\n",
+                       encoding="utf-8")
+        return dict(PRONUNCIA_PADRAO)
+    try:
+        return json.loads(arq.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return {}
+
+
+def vozes_embutidas() -> Path:
+    """A pasta de vozes que veio dentro do executável, se houver."""
+    return plataforma.recursos_embutidos() / "vozes"
+
+
+def pastas_de_vozes() -> list[Path]:
+    """Onde procurar modelo de voz: ao lado do app e dentro do executável."""
+    locais = [VOZES]
+    embutida = vozes_embutidas()
+    if embutida != VOZES and embutida.exists():
+        locais.append(embutida)
+    return locais
+
+
+def vozes_instaladas() -> list[str]:
+    """Nomes curtos das vozes disponíveis, ex.: ['cadu', 'faber', 'jeff']."""
+    nomes = []
+    for pasta in pastas_de_vozes():
+        for m in sorted(pasta.glob("pt_BR-*.onnx")):
+            curto = m.stem.replace("pt_BR-", "").replace("-medium", "").replace("-low", "")
+            if curto not in nomes:
+                nomes.append(curto)
+    return sorted(nomes)
+
+
+def modelo_da_voz(voz: str) -> Path | None:
+    """Caminho do .onnx de uma voz, ou None se ela não está instalada."""
+    for pasta in pastas_de_vozes():
+        for m in sorted(pasta.glob(f"pt_BR-{voz}-*.onnx")):
+            return m
+    return None
+
+
+def garantir_pastas() -> None:
+    for p in (ENTRADA, TEXTO, SAIDA, VOZES, CONFIG):
+        p.mkdir(exist_ok=True)

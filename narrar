@@ -1,0 +1,291 @@
+#!/usr/bin/env python3
+"""narrar — transforma PDF, Markdown e texto em áudio, com voz pt-BR offline.
+
+Sem argumento nenhum, abre o menu. Com argumento, roda direto:
+
+    ./narrar capitulo.pdf              narra (procura em entrada/ se o nome for solto)
+    ./narrar capitulo.pdf --md         só converte para texto/, sem áudio
+    ./narrar --tudo                    narra tudo o que estiver em entrada/
+    ./narrar -v cadu capitulo.pdf      usa outra voz
+    ./narrar --vozes                   lista as vozes instaladas
+    ./narrar --amostras                gera uma amostra curta de cada voz
+    ./narrar --ui                      abre a interface gráfica
+"""
+import argparse
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from lib import caminhos, extrair, falar, plataforma
+
+FRASE_AMOSTRA = ("Esta é uma amostra da voz. O rato roeu a roupa do rei de Roma, "
+                 "e a rainha, com raiva, resolveu remendar.")
+
+
+# ---------------------------------------------------------------- utilidades
+
+def achar(nome: str) -> Path:
+    """Resolve o arquivo: caminho direto, ou nome solto dentro de entrada/."""
+    p = Path(nome)
+    if p.exists():
+        return p
+    candidato = caminhos.ENTRADA / nome
+    if candidato.exists():
+        return candidato
+    achados = list(caminhos.ENTRADA.glob(f"*{nome}*"))
+    if len(achados) == 1:
+        return achados[0]
+    if len(achados) > 1:
+        sys.exit("mais de um arquivo casa com esse nome:\n  " +
+                 "\n  ".join(a.name for a in achados))
+    sys.exit(f"não achei '{nome}' — nem como caminho, nem em {caminhos.ENTRADA}/")
+
+
+def listar_entrada() -> list[Path]:
+    return sorted(p for p in caminhos.ENTRADA.iterdir()
+                  if p.is_file() and p.suffix.lower() in extrair.SUPORTADOS)
+
+
+def mmss(segundos: float) -> str:
+    return f"{int(segundos // 60)}:{int(segundos % 60):02d}"
+
+
+# ------------------------------------------------------------------- ações
+
+def converter(origem: Path, saida: Path | None = None) -> Path:
+    """Extrai o texto e grava em texto/, sem gerar áudio."""
+    texto = extrair.de_arquivo(origem)
+    destino = saida or (caminhos.TEXTO / f"{origem.stem}.md")
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    destino.write_text(texto + "\n", encoding="utf-8")
+    print(f"  texto  {destino.relative_to(caminhos.RAIZ)}  ({extrair.resumo(texto)})")
+    return destino
+
+
+def narrar(origem: Path, voz: str | None = None, saida: Path | None = None,
+           formato: str | None = None, guardar_texto: bool = True) -> dict:
+    """Extrai, opcionalmente guarda o texto, e gera o áudio em saida/."""
+    cfg = caminhos.config()
+    voz = voz or cfg["voz"]
+    formato = formato or cfg["formato"]
+
+    print(f"\n{origem.name}")
+    texto = extrair.de_arquivo(origem)
+    print(f"  lido   {extrair.resumo(texto)}")
+
+    if guardar_texto:
+        destino_txt = caminhos.TEXTO / f"{origem.stem}.md"
+        destino_txt.write_text(texto + "\n", encoding="utf-8")
+        print(f"  texto  {destino_txt.relative_to(caminhos.RAIZ)}")
+
+    destino = saida or (caminhos.SAIDA / f"{origem.stem}.{formato}")
+    print(f"  falando com a voz '{voz}'…", flush=True)
+    r = falar.sintetizar(
+        texto, destino, voz=voz,
+        qualidade_mp3=cfg["qualidade_mp3"],
+        pronuncia=caminhos.pronuncia() if cfg["aplicar_pronuncia"] else {},
+    )
+    extra = f", {r['trocas_de_pronuncia']} trocas de pronúncia" if r["trocas_de_pronuncia"] else ""
+    if r.get("virou_wav"):
+        print("  aviso  sem ffmpeg nesta máquina: gravei WAV em vez de MP3")
+    print(f"  áudio  {r['arquivo'].relative_to(caminhos.RAIZ)}  "
+          f"({mmss(r['segundos'])}, {r['kb']} KB{extra})")
+    return r
+
+
+def amostras(voz_unica: str | None = None) -> None:
+    """Gera uma amostra curta de cada voz, para escolher."""
+    destino_dir = caminhos.SAIDA / "amostras"
+    destino_dir.mkdir(parents=True, exist_ok=True)
+    vozes = [voz_unica] if voz_unica else caminhos.vozes_instaladas()
+    print(f"\ngerando amostra de {len(vozes)} voz(es) em {destino_dir.relative_to(caminhos.RAIZ)}/")
+    formato = plataforma.formatos_de_audio()[0]
+    for v in vozes:
+        r = falar.sintetizar(FRASE_AMOSTRA, destino_dir / f"voz-{v}.{formato}", voz=v)
+        print(f"  {v:<8} {mmss(r['segundos'])}  {r['kb']} KB  ({r['modelo']})")
+
+
+def configurar() -> None:
+    """Edita a config pelo menu."""
+    cfg = caminhos.config()
+    disponiveis = caminhos.vozes_instaladas()
+    print(f"\nvoz padrão atual: {cfg['voz']}")
+    print("vozes instaladas: " + ", ".join(disponiveis))
+    nova = input("nova voz padrão (enter para manter): ").strip()
+    if nova:
+        if nova not in disponiveis:
+            print(f"  '{nova}' não está instalada — mantendo {cfg['voz']}")
+        else:
+            cfg["voz"] = nova
+    q = input(f"qualidade do mp3, 0 melhor a 9 pior (atual {cfg['qualidade_mp3']}, enter para manter): ").strip()
+    if q.isdigit() and 0 <= int(q) <= 9:
+        cfg["qualidade_mp3"] = int(q)
+    p = input(f"aplicar a tabela de pronúncia? s/n (atual {'s' if cfg['aplicar_pronuncia'] else 'n'}): ").strip().lower()
+    if p in ("s", "n"):
+        cfg["aplicar_pronuncia"] = p == "s"
+    caminhos.salvar_config(cfg)
+    print(f"\nsalvo em {(caminhos.CONFIG / 'config.json').relative_to(caminhos.RAIZ)}")
+
+
+# -------------------------------------------------------------------- menu
+
+def escolher_arquivo() -> Path | None:
+    arquivos = listar_entrada()
+    if not arquivos:
+        print(f"\nnada em {caminhos.ENTRADA.relative_to(caminhos.RAIZ)}/ — "
+              f"copie um .pdf, .md ou .txt para lá primeiro.")
+        return None
+    print()
+    for i, a in enumerate(arquivos, 1):
+        print(f"  {i}  {a.name}  ({a.stat().st_size // 1024} KB)")
+    escolha = input("\nnúmero do arquivo (enter para voltar): ").strip()
+    if not escolha.isdigit() or not 1 <= int(escolha) <= len(arquivos):
+        return None
+    return arquivos[int(escolha) - 1]
+
+
+def menu() -> int:
+    cfg = caminhos.config()
+    while True:
+        print(f"""
+┌─ narrar ───────────────────────────────────────────
+│  voz padrão: {cfg['voz']}   ·   entrada/: {len(listar_entrada())} arquivo(s)
+├────────────────────────────────────────────────────
+│  1  narrar um arquivo
+│  2  converter para texto, sem áudio
+│  3  narrar a pasta entrada/ inteira
+│  4  gerar amostra das vozes
+│  5  configurar
+│  6  abrir a interface gráfica
+│  0  sair
+└────────────────────────────────────────────────────""")
+        op = input("opção: ").strip()
+
+        if op in ("0", "q", ""):
+            return 0
+        elif op == "1":
+            arq = escolher_arquivo()
+            if arq:
+                vozes = caminhos.vozes_instaladas()
+                v = input(f"voz [{'/'.join(vozes)}] (enter = {cfg['voz']}): ").strip()
+                try:
+                    narrar(arq, voz=v if v in vozes else None)
+                except (extrair.ExtracaoError, falar.FalaError) as e:
+                    print(f"  erro: {e}")
+        elif op == "2":
+            arq = escolher_arquivo()
+            if arq:
+                try:
+                    converter(arq)
+                except extrair.ExtracaoError as e:
+                    print(f"  erro: {e}")
+        elif op == "3":
+            arquivos = listar_entrada()
+            if not arquivos:
+                print("\nnada em entrada/")
+                continue
+            print(f"\nvai narrar {len(arquivos)} arquivo(s) com a voz '{cfg['voz']}'")
+            if input("confirma? s/n: ").strip().lower() != "s":
+                continue
+            for a in arquivos:
+                try:
+                    narrar(a)
+                except (extrair.ExtracaoError, falar.FalaError) as e:
+                    print(f"  erro em {a.name}: {e}")
+        elif op == "4":
+            try:
+                amostras()
+            except falar.FalaError as e:
+                print(f"  erro: {e}")
+        elif op == "5":
+            configurar()
+            cfg = caminhos.config()
+        elif op == "6":
+            from lib import interface
+            interface.abrir()
+            cfg = caminhos.config()
+        else:
+            print("opção inválida")
+
+
+# --------------------------------------------------------------------- cli
+
+def main() -> int:
+    caminhos.garantir_pastas()
+
+    p = argparse.ArgumentParser(
+        prog="narrar", description="PDF, Markdown e texto em áudio, com voz pt-BR offline.",
+        epilog="Sem argumento nenhum, abre o menu.")
+    p.add_argument("arquivo", nargs="?", help="arquivo a narrar (procura em entrada/ se o nome for solto)")
+    p.add_argument("-o", "--saida", help="caminho do arquivo de saída")
+    p.add_argument("-v", "--voz", help="voz a usar; veja --vozes")
+    p.add_argument("-f", "--formato", choices=plataforma.formatos_de_audio(),
+                   help="formato do áudio")
+    p.add_argument("--md", action="store_true", help="só converter para texto/, sem gerar áudio")
+    p.add_argument("--tudo", action="store_true", help="processar tudo o que está em entrada/")
+    p.add_argument("--vozes", action="store_true", help="listar as vozes instaladas")
+    p.add_argument("--amostras", action="store_true", help="gerar amostra de cada voz")
+    p.add_argument("--ui", "--janela", dest="ui", action="store_true",
+                   help="abrir a interface gráfica")
+    a = p.parse_args()
+
+    if a.ui:
+        from lib import interface
+        return interface.abrir()
+
+    if a.vozes:
+        cfg = caminhos.config()
+        for v in caminhos.vozes_instaladas():
+            print(f"{v}{'  (padrão)' if v == cfg['voz'] else ''}")
+        return 0
+
+    if a.amostras:
+        amostras(a.voz)
+        return 0
+
+    if a.tudo:
+        arquivos = listar_entrada()
+        if not arquivos:
+            sys.exit(f"nada em {caminhos.ENTRADA}/")
+        erros = 0
+        for arq in arquivos:
+            try:
+                converter(arq) if a.md else narrar(arq, voz=a.voz, formato=a.formato)
+            except (extrair.ExtracaoError, falar.FalaError) as e:
+                print(f"  erro em {arq.name}: {e}")
+                erros += 1
+        print(f"\n{len(arquivos) - erros}/{len(arquivos)} concluído(s)")
+        return 1 if erros else 0
+
+    if a.arquivo:
+        arq = achar(a.arquivo)
+        try:
+            if a.md:
+                converter(arq, Path(a.saida) if a.saida else None)
+            else:
+                narrar(arq, voz=a.voz, saida=Path(a.saida) if a.saida else None,
+                       formato=a.formato)
+        except (extrair.ExtracaoError, falar.FalaError) as e:
+            sys.exit(f"erro: {e}")
+        return 0
+
+    if not sys.stdin.isatty():          # texto vindo por pipe
+        texto = extrair.de_texto(sys.stdin.read())
+        destino = Path(a.saida) if a.saida else caminhos.SAIDA / "narracao.mp3"
+        cfg = caminhos.config()
+        r = falar.sintetizar(texto, destino, voz=a.voz or cfg["voz"],
+                             qualidade_mp3=cfg["qualidade_mp3"],
+                             pronuncia=caminhos.pronuncia() if cfg["aplicar_pronuncia"] else {})
+        print(f"{r['arquivo']}  ({mmss(r['segundos'])}, {r['kb']} KB, voz {r['voz']})")
+        return 0
+
+    return menu()
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        print("\ncancelado")
+        sys.exit(130)
