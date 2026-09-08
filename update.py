@@ -1,128 +1,67 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""Atualiza o narrar buscando releases novas no GitHub."""
-import os
+"""Atualiza o narrar buscando releases novas no GitHub.
+
+Casca fina em volta de `lib.atualizacao`, que é o mesmo código que a janela usa
+— assim o botão “Procurar atualização” e o `./atualizar` nunca divergem.
+"""
 import sys
-import tarfile
-import urllib.request
-import urllib.error
-import json
-import platform
 from pathlib import Path
 
-# Configure aqui ou deixe automático pelo git remote
-REPO = None  # ex: "RafaelProfMgz/conversor_texto_audio"
-ASSET_NAME = "narrar-linux.tar.gz"
-VERSION_FILE = Path(__file__).with_name("VERSION")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from lib import atualizacao
 
 
-def repo_do_remote():
+def barra(lido: int, total: int) -> None:
+    if not total:
+        print(f"\r  baixado {lido // (1024 * 1024)} MB", end="", flush=True)
+        return
+    fatia = lido * 30 // total
+    print(f"\r  [{'#' * fatia}{'.' * (30 - fatia)}] {lido * 100 // total}%",
+          end="", flush=True)
+
+
+def main() -> int:
+    atual = atualizacao.versao_atual()
+    print(f"repo: {atualizacao.repositorio()}")
+    print(f"versão atual: v{atual}")
+
     try:
-        import subprocess
-        out = subprocess.run(
-            ["git", "remote", "get-url", "origin"],
-            capture_output=True, text=True, check=False
-        )
-        url = out.stdout.strip()
-        # git@github.com:usuario/repo.git  -> usuario/repo
-        # https://github.com/usuario/repo.git -> usuario/repo
-        url = url.replace("https://github.com/", "").replace("git@github.com:", "")
-        url = url.replace(".git", "")
-        return url
-    except Exception:
-        return None
+        nov = atualizacao.verificar()
+    except atualizacao.AtualizacaoError as e:
+        print(f"erro: {e}")
+        return 1
 
+    if nov is None:
+        print("já está na versão mais nova.")
+        return 0
 
-def ler_versao():
-    if VERSION_FILE.exists():
-        return VERSION_FILE.read_text().strip()
-    return "0.0.0"
+    print(f"versão nova: {nov.tag}")
+    liberado, motivo = atualizacao.pode_instalar()
+    if not liberado:
+        print(f"não dá para instalar por aqui: {motivo}")
+        return 1
 
+    if input("baixar e instalar agora? s/n: ").strip().lower() != "s":
+        print("cancelado.")
+        return 0
 
-def buscar_ultima_release(repo):
-    api = f"https://api.github.com/repos/{repo}/releases/latest"
-    req = urllib.request.Request(api, headers={"User-Agent": "narrar-update"})
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        data = json.load(resp)
-    return data.get("tag_name"), data.get("assets", [])
-
-
-def baixar_asset(url, destino):
-    print(f"Baixando {url} ...")
-    urllib.request.urlretrieve(url, destino)
-
-
-def atualizar():
-    repo = REPO or repo_do_remote()
-    if not repo:
-        print("Não encontrei repo no git remote. Defina REPO no script.")
-        sys.exit(1)
-
-    print(f"Repo: {repo}")
     try:
-        tag, assets = buscar_ultima_release(repo)
-    except urllib.error.HTTPError as e:
-        if e.code == 404:
-            print("Nenhuma release publicada ainda neste repo.")
-            sys.exit(0)
-        print(f"Erro ao buscar release: {e}")
-        sys.exit(1)
-    except Exception as e:
-        print(f"Erro ao buscar release: {e}")
-        sys.exit(1)
+        pacote = atualizacao.baixar(nov, barra)
+        print()
+        atualizacao.instalar(pacote)
+    except atualizacao.AtualizacaoError as e:
+        print(f"\nerro: {e}")
+        return 1
 
-    atual = ler_versao()
-    print(f"Versão atual: {atual}  |  Release mais recente: {tag}")
-
-    # Se não mudou a tag, não faz nada (simples)
-    if tag == atual or tag.replace("v", "") == atual.replace("v", ""):
-        print("Já está atualizado.")
-        sys.exit(0)
-
-    # Escolhe asset
-    asset_url = None
-    for a in assets:
-        nome = a.get("name", "")
-        if nome == ASSET_NAME or nome.startswith("narrar"):
-            asset_url = a.get("browser_download_url")
-            break
-
-    if not asset_url:
-        print("Nenhum asset encontrado para esta plataforma.")
-        sys.exit(1)
-
-    tmp = Path("/tmp/narrar_update.tar.gz")
-    baixar_asset(asset_url, tmp)
-
-    # Extrai na pasta do app (mesma pasta deste arquivo, sobe um nível se necessário)
-    app_dir = Path(__file__).resolve().parent
-    # Se for executado de dentro de dist/narrar/, usa esse dir
-    extrair_para = app_dir
-    print(f"Extraindo para {extrair_para} ...")
-    with tarfile.open(tmp, "r:gz") as tar:
-        tar.extractall(path=extrair_para)
-    # Ajusta: o tar pode criar uma subpasta narrar; move conteúdo se necessário
-    sub = extrair_para / "narrar"
-    if sub.exists() and sub.is_dir() and (sub / "narrar").exists():
-        # Move conteúdo de sub/ para extrair_para/
-        for item in sub.iterdir():
-            destino = extrair_para / item.name
-            if destino.exists():
-                if destino.is_dir():
-                    # merge simples
-                    import shutil
-                    shutil.rmtree(destino)
-                else:
-                    destino.unlink()
-            item.rename(destino)
-        sub.rmdir()
-
-    # Atualiza VERSION
-    novo = tag.replace("v", "")
-    VERSION_FILE.write_text(novo + "\n")
-    print(f"Atualizado para {novo}.")
-    tmp.unlink(missing_ok=True)
+    print(f"{nov.tag} baixada. Feche o narrar: a troca acontece assim que ele "
+          "sair, e o app reabre sozinho.")
+    return 0
 
 
 if __name__ == "__main__":
-    atualizar()
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        print("\ncancelado")
+        sys.exit(130)

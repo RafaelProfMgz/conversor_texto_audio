@@ -2,18 +2,120 @@
 
 Responsabilidade única: mostrar e receber cliques. Toda a lógica de extrair e
 falar vem de `extrair` e `falar` — os mesmos módulos que o terminal usa.
+
+A aparência mora toda aqui em cima, na paleta e em `_estilos`. O tema `clam` é
+o único do Tk que aceita cor em tudo, então é nele que os estilos são montados;
+os cartões são `tk.Frame` com borda de 1px, que é como se consegue um contorno
+suave sem o baixo-relevo antigo do `LabelFrame`.
 """
 import queue
 import shutil
 import threading
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, font as tkfont, messagebox, ttk
 
-from . import caminhos, extrair, falar, plataforma
+from . import ambiente, atualizacao, caminhos, extrair, falar, plataforma
 
 FRASE_AMOSTRA = ("Esta é uma amostra da voz. O rato roeu a roupa do rei de Roma, "
                  "e a rainha, com raiva, resolveu remendar.")
+
+# ------------------------------------------------------------------- paleta
+
+FUNDO = "#F3F4F7"        # a mesa, atrás dos cartões
+CARTAO = "#FFFFFF"
+BORDA = "#E5E8EF"
+TINTA = "#1D2230"        # texto principal
+SUAVE = "#8A93A8"        # texto secundário
+TRILHO = "#ECEEF3"       # fundo de segmento e de barra de progresso
+
+ACENTO = "#5B6CFF"
+ACENTO_HOVER = "#4C5CF0"
+ACENTO_PRESS = "#4150DC"
+ACENTO_FRACO = "#EDEFFF"  # seleção e segmento ligado
+ACENTO_MORTO = "#C3C9F5"  # botão principal desabilitado
+
+SUCESSO = "#12A47A"
+AVISO = "#B8770B"
+AVISO_FUNDO = "#FFF8E8"
+ERRO = "#D9534F"
+
+CINZA_HOVER = "#F5F6FA"
+CINZA_PRESS = "#EDEFF5"
+
+# Famílias em ordem de preferência; a primeira instalada ganha. String vazia
+# quer dizer "a fonte padrão do sistema", que o Tk resolve sozinho.
+UI_PREFERIDAS = ("Inter", "Segoe UI", "SF Pro Text", "Ubuntu", "Cantarell",
+                 "Noto Sans", "DejaVu Sans")
+MONO_PREFERIDAS = ("JetBrains Mono", "Fira Code", "Cascadia Mono", "SF Mono",
+                   "Ubuntu Mono", "DejaVu Sans Mono", "Consolas", "Menlo")
+
+
+def _tamanho_legivel(bytes_: int) -> str:
+    if bytes_ < 1024:
+        return f"{bytes_} B"
+    if bytes_ < 1024 * 1024:
+        return f"{bytes_ / 1024:.0f} KB"
+    return f"{bytes_ / (1024 * 1024):.1f} MB"
+
+
+def _mmss(segundos: float) -> str:
+    return f"{int(segundos // 60)}:{int(segundos % 60):02d}"
+
+
+# ------------------------------------------------- caixa de seleção desenhada
+
+LADO_CAIXA = 18          # o quadrado
+FOLGA_CAIXA = 9          # espaço até o texto, embutido na própria imagem
+
+
+def _pontos_do_certo() -> set[tuple[int, int]]:
+    """Os pixels do “certo”, traçado com 2px sobre a grade da caixa."""
+    pontos: set[tuple[int, int]] = set()
+
+    def traco(x0, y0, x1, y1):
+        passos = max(abs(x1 - x0), abs(y1 - y0))
+        for i in range(passos + 1):
+            x = round(x0 + (x1 - x0) * i / passos)
+            y = round(y0 + (y1 - y0) * i / passos)
+            pontos.update({(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)})
+
+    traco(4, 9, 7, 12)
+    traco(7, 12, 13, 5)
+    return {(x, y) for x, y in pontos if 1 <= x < LADO_CAIXA - 1
+            and 1 <= y < LADO_CAIXA - 1}
+
+
+def _imagem_caixa(marcada: bool, borda: str, fundo: str) -> tk.PhotoImage:
+    """Desenha a caixa de seleção.
+
+    O clam desenha um “X” no lugar do certo, o que se lê como erro em vez de
+    escolha. Como o Tk não deixa trocar só esse desenho, a caixa vira imagem: um
+    quadrado de cantos aparados, preenchido pelo acento quando marcada, com o
+    certo em branco por cima. A folga da direita vai dentro da imagem, que é
+    onde o Tk aceita espaço entre o indicador e o texto.
+
+    O `fundo` tem de ser a cor de trás do widget: a imagem é retangular, e um
+    fundo errado desenha um halo em volta da caixa.
+    """
+    largura = LADO_CAIXA + FOLGA_CAIXA
+    dentro = ACENTO if marcada else fundo
+    grade = [[fundo] * largura for _ in range(LADO_CAIXA)]
+
+    for y in range(LADO_CAIXA):
+        for x in range(LADO_CAIXA):
+            na_borda = x in (0, LADO_CAIXA - 1) or y in (0, LADO_CAIXA - 1)
+            grade[y][x] = borda if na_borda else dentro
+    for y, x in ((0, 0), (0, LADO_CAIXA - 1),
+                 (LADO_CAIXA - 1, 0), (LADO_CAIXA - 1, LADO_CAIXA - 1)):
+        grade[y][x] = fundo                     # canto aparado, dá o arredondado
+    if marcada:
+        for x, y in _pontos_do_certo():
+            grade[y][x] = "#FFFFFF"
+
+    img = tk.PhotoImage(width=largura, height=LADO_CAIXA)
+    img.put(" ".join("{" + " ".join(linha) + "}" for linha in grade))
+    return img
 
 
 class Janela:
@@ -23,139 +125,425 @@ class Janela:
         self.fila: queue.Queue = queue.Queue()
         self.trabalhando = False
         self.ultimo_audio: Path | None = None
+        self.arquivos: list[Path] = []
 
         self.raiz = tk.Tk()
         self.raiz.title("narrar — texto em áudio")
-        self.raiz.minsize(660, 620)
-        self._montar()
-        self._listar()
-        self.raiz.after(120, self._drenar_fila)
+        self.raiz.configure(bg=FUNDO)
+        self.raiz.minsize(740, 620)
 
-    # ------------------------------------------------------------- montagem
+        self._fontes()
+        self._estilos()
+        self._montar()
+        self._centralizar(880, 860)
+        self._listar()
+        self._saudacao()
+        self.raiz.after(120, self._drenar_fila)
+        if self.cfg["verificar_atualizacao"]:
+            # só depois de a janela estar na tela: procurar versão nova não
+            # pode atrasar a abertura do app
+            self.raiz.after(900, lambda: self._procurar_atualizacao(automatico=True))
+
+    # -------------------------------------------------------------- aparência
+
+    def _fontes(self) -> None:
+        familias = set(tkfont.families(self.raiz))
+        ui = next((f for f in UI_PREFERIDAS if f in familias), "")
+        mono = next((f for f in MONO_PREFERIDAS if f in familias), "")
+        self.f_titulo = (ui, 20, "bold")
+        self.f_subtitulo = (ui, 10)
+        self.f_secao = (ui, 9, "bold")
+        self.f_corpo = (ui, 10)
+        self.f_botao = (ui, 10, "bold")
+        self.f_peq = (ui, 9)
+        self.f_log = (mono, 9)
+        self.f_log_forte = (mono, 9, "bold")
+
+    def _estilo_botao(self, nome: str, *, fundo: str, tinta: str, hover: str,
+                      press: str, borda: str | None = None,
+                      fundo_morto: str | None = None, tinta_morta: str = SUAVE,
+                      pad: tuple[int, int] = (18, 10)) -> None:
+        """Um botão chapado, sem o relevo que o Tk desenha por padrão.
+
+        `borda=None` faz botão sólido (a borda acompanha o fundo); passar uma
+        cor faz botão de contorno, com a borda fixa e só o fundo reagindo.
+        """
+        solido = borda is None
+        cor_borda = fundo if solido else borda
+        fundo_morto = fundo_morto or fundo
+        e = self.estilo
+        e.configure(nome, font=self.f_botao, padding=pad, relief="flat",
+                    borderwidth=1, background=fundo, foreground=tinta,
+                    bordercolor=cor_borda, lightcolor=fundo, darkcolor=fundo,
+                    focusthickness=0, focuscolor=cor_borda)
+        por_estado = [("disabled", fundo_morto), ("pressed", press), ("active", hover)]
+        e.map(nome,
+              background=por_estado, lightcolor=por_estado, darkcolor=por_estado,
+              bordercolor=por_estado if solido else [("disabled", cor_borda)],
+              foreground=[("disabled", tinta_morta)])
+
+    def _estilos(self) -> None:
+        e = ttk.Style(self.raiz)
+        if "clam" in e.theme_names():
+            e.theme_use("clam")
+        self.estilo = e
+
+        self._estilo_botao("Acento.TButton", fundo=ACENTO, tinta="#FFFFFF",
+                           hover=ACENTO_HOVER, press=ACENTO_PRESS,
+                           fundo_morto=ACENTO_MORTO, tinta_morta="#FFFFFF",
+                           pad=(24, 11))
+        self._estilo_botao("Claro.TButton", fundo=CARTAO, tinta=TINTA,
+                           hover=CINZA_HOVER, press=CINZA_PRESS, borda=BORDA,
+                           pad=(18, 10))
+        self._estilo_botao("Miudo.TButton", fundo="#F6F7FA", tinta=TINTA,
+                           hover=CINZA_PRESS, press="#E3E6EE", borda=BORDA,
+                           pad=(13, 6))
+
+        # Segmento: rádio desenhado como botão, para virar um seletor único.
+        e.configure("Segmento.Toolbutton", font=self.f_corpo, padding=(18, 7),
+                    background=TRILHO, foreground=SUAVE, relief="flat",
+                    borderwidth=0, bordercolor=TRILHO, lightcolor=TRILHO,
+                    darkcolor=TRILHO, focusthickness=0, focuscolor=TRILHO)
+        ligado = [("selected", ACENTO_FRACO), ("active", "#E3E6EE")]
+        e.map("Segmento.Toolbutton",
+              background=ligado, lightcolor=ligado, darkcolor=ligado,
+              bordercolor=ligado,
+              foreground=[("selected", ACENTO), ("active", TINTA)])
+
+        self.caixas: dict[str, tuple] = {}
+        for nome, fundo, elemento in (("Cartao", CARTAO, "caixa.indicator"),
+                                      ("Mesa", FUNDO, "caixaMesa.indicator")):
+            e.configure(f"{nome}.TCheckbutton", background=fundo, foreground=TINTA,
+                        font=self.f_corpo, focuscolor=fundo, padding=(0, 6))
+            e.map(f"{nome}.TCheckbutton",
+                  background=[("active", fundo)], foreground=[("active", TINTA)])
+            self._indicador_desenhado(f"{nome}.TCheckbutton", elemento, fundo)
+        # Na mesa a caixa é um ajuste secundário: texto menor e mais apagado.
+        e.configure("Mesa.TCheckbutton", foreground=SUAVE, font=self.f_peq)
+        e.map("Mesa.TCheckbutton", foreground=[("active", TINTA)])
+
+        e.configure("Fina.Horizontal.TProgressbar", troughcolor=TRILHO,
+                    background=ACENTO, lightcolor=ACENTO, darkcolor=ACENTO,
+                    bordercolor=TRILHO, borderwidth=0, thickness=4)
+
+        # Lista de arquivos: sem moldura, que o cartão em volta já dá o contorno.
+        e.configure("Lista.Treeview", background=CARTAO, fieldbackground=CARTAO,
+                    foreground=TINTA, font=self.f_corpo, rowheight=32,
+                    borderwidth=0, relief="flat")
+        e.map("Lista.Treeview",
+              background=[("selected", ACENTO_FRACO)],
+              foreground=[("selected", TINTA)])
+        e.configure("Lista.Treeview.Heading", background=CARTAO, foreground=SUAVE,
+                    font=self.f_peq, relief="flat", borderwidth=0, padding=(10, 6))
+        e.map("Lista.Treeview.Heading",
+              background=[("active", CARTAO)], foreground=[("active", SUAVE)])
+        e.layout("Lista.Treeview", [("Lista.Treeview.treearea", {"sticky": "nswe"})])
+
+        # Barra de rolagem só com o polegar, sem as setas das pontas.
+        e.layout("Fina.Vertical.TScrollbar",
+                 [("Vertical.Scrollbar.trough", {"sticky": "ns", "children": [
+                     ("Vertical.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"})]})])
+        e.configure("Fina.Vertical.TScrollbar", background="#D3D8E3",
+                    troughcolor=CARTAO, bordercolor=CARTAO, lightcolor="#D3D8E3",
+                    darkcolor="#D3D8E3", borderwidth=0, relief="flat", width=8)
+        e.map("Fina.Vertical.TScrollbar", background=[("active", "#BCC3D2")])
+
+    def _indicador_desenhado(self, estilo: str, elemento: str, fundo: str) -> None:
+        """Põe a caixa desenhada no lugar do indicador do tema.
+
+        Um elemento por cor de fundo: a imagem leva o fundo pintado dentro,
+        então a caixa do cartão branco não serve para a mesa cinza.
+
+        As imagens ficam presas em `self` de propósito: o Tk só guarda uma
+        referência fraca e, sem isso, o coletor as apaga e a caixa some.
+        """
+        self.caixas[elemento] = (
+            _imagem_caixa(False, "#CFD5E2", fundo),
+            _imagem_caixa(True, ACENTO, fundo),
+            _imagem_caixa(False, "#AEB7CB", fundo),
+        )
+        desligada, ligada, sob_o_mouse = self.caixas[elemento]
+        try:
+            self.estilo.element_create(
+                elemento, "image", desligada,
+                ("selected", ligada),
+                ("active", "!selected", sob_o_mouse),
+                sticky="", border=0)
+        except tk.TclError:
+            return                              # já criado: mantém o que existe
+        self.estilo.layout(estilo, [
+            ("Checkbutton.padding", {"sticky": "nswe", "children": [
+                (elemento, {"side": "left", "sticky": ""}),
+                ("Checkbutton.focus", {"side": "left", "sticky": "w", "children": [
+                    ("Checkbutton.label", {"sticky": "nswe"})]})]})])
+
+    def _centralizar(self, largura: int, altura: int) -> None:
+        tela_l = self.raiz.winfo_screenwidth()
+        tela_a = self.raiz.winfo_screenheight()
+        largura = min(largura, tela_l - 80)
+        altura = min(altura, tela_a - 80)
+        x = (tela_l - largura) // 2
+        y = max(20, (tela_a - altura) // 2 - 20)
+        self.raiz.geometry(f"{largura}x{altura}+{x}+{y}")
+
+    # --------------------------------------------------------------- montagem
+
+    def _cartao(self, pai, **empacotar) -> tk.Frame:
+        c = tk.Frame(pai, bg=CARTAO, highlightbackground=BORDA,
+                     highlightcolor=BORDA, highlightthickness=1, bd=0)
+        c.pack(**empacotar)
+        return c
+
+    def _rotulo_secao(self, pai, texto: str) -> tk.Label:
+        return tk.Label(pai, text=texto, bg=CARTAO, fg=SUAVE, font=self.f_secao)
 
     def _montar(self) -> None:
-        pad = {"padx": 12, "pady": 6}
-        topo = ttk.Frame(self.raiz)
-        topo.pack(fill="x", **pad)
-        ttk.Label(topo, text="narrar", font=("", 16, "bold")).pack(side="left")
-        ttk.Label(topo, text="PDF, Markdown e texto em áudio · offline",
-                  foreground="#666").pack(side="left", padx=(10, 0))
+        margem = 20
 
-        # ---- arquivos
-        caixa = ttk.LabelFrame(self.raiz, text=" Arquivos em entrada/ ")
-        caixa.pack(fill="both", expand=True, **pad)
+        # ---- cabeçalho
+        cabecalho = tk.Frame(self.raiz, bg=FUNDO)
+        cabecalho.pack(fill="x", padx=margem, pady=(20, 16))
+        titulos = tk.Frame(cabecalho, bg=FUNDO)
+        titulos.pack(side="left")
+        tk.Label(titulos, text="narrar", bg=FUNDO, fg=TINTA,
+                 font=self.f_titulo).pack(anchor="w")
+        tk.Label(titulos, text="PDF, Markdown e texto em áudio · tudo offline",
+                 bg=FUNDO, fg=SUAVE, font=self.f_subtitulo).pack(anchor="w", pady=(2, 0))
 
-        barra = ttk.Frame(caixa)
-        barra.pack(fill="x", padx=8, pady=(8, 4))
-        ttk.Button(barra, text="Adicionar arquivo…", command=self._adicionar).pack(side="left")
-        ttk.Button(barra, text="Atualizar", command=self._listar).pack(side="left", padx=6)
-        self.lbl_contagem = ttk.Label(barra, text="", foreground="#666")
-        self.lbl_contagem.pack(side="right")
+        # O canto direito é da atualização. A voz padrão saiu daqui de
+        # propósito: o seletor do cartão “como narrar” já mostra qual está ativa.
+        canto = tk.Frame(cabecalho, bg=FUNDO)
+        canto.pack(side="right")
 
-        moldura = ttk.Frame(caixa)
-        moldura.pack(fill="both", expand=True, padx=8, pady=(0, 8))
-        self.lista = tk.Listbox(moldura, selectmode="extended", height=8,
-                                activestyle="none", exportselection=False)
-        rolagem = ttk.Scrollbar(moldura, orient="vertical", command=self.lista.yview)
+        linha_versao = tk.Frame(canto, bg=FUNDO)
+        linha_versao.pack(anchor="e")
+        self.lbl_versao = tk.Label(linha_versao, text=f"v{atualizacao.versao_atual()}",
+                                   bg=FUNDO, fg=SUAVE, font=self.f_peq)
+        self.lbl_versao.pack(side="left", padx=(0, 10))
+        self.bt_atualizar = ttk.Button(linha_versao, text="Procurar atualização",
+                                       style="Miudo.TButton",
+                                       command=self._procurar_atualizacao)
+        self.bt_atualizar.pack(side="left")
+
+        self.verificar_ao_abrir = tk.BooleanVar(value=self.cfg["verificar_atualizacao"])
+        ttk.Checkbutton(canto, text="Verificar ao abrir o app",
+                        variable=self.verificar_ao_abrir,
+                        style="Mesa.TCheckbutton",
+                        command=self._salvar_preferencia_atualizacao).pack(anchor="e",
+                                                                          pady=(6, 0))
+
+        # ---- aviso de dependência faltando (só quando roda do fonte)
+        ausentes = ambiente.faltando() if not plataforma.congelado() else []
+        if ausentes:
+            aviso = tk.Frame(self.raiz, bg=AVISO_FUNDO,
+                             highlightbackground="#F0DFB4", highlightthickness=1, bd=0)
+            aviso.pack(fill="x", padx=margem, pady=(0, 14))
+            tk.Label(aviso, text=f"Faltam dependências: {', '.join(ausentes)}",
+                     bg=AVISO_FUNDO, fg=AVISO, font=self.f_botao,
+                     anchor="w").pack(fill="x", padx=14, pady=(10, 0))
+            tk.Label(aviso, text="Sem elas o áudio não é gerado. Instale com "
+                                 "pip install -r requirements.txt",
+                     bg=AVISO_FUNDO, fg=AVISO, font=self.f_peq,
+                     anchor="w").pack(fill="x", padx=14, pady=(2, 10))
+
+        # A partir daqui tudo é empacotado de baixo para cima, com
+        # side="bottom": quando a janela encolhe, quem cede espaço é a lista de
+        # arquivos — o rodapé, os botões e o registro continuam sempre à vista.
+        self._montar_rodape(margem)
+        self._montar_registro(margem)
+        self._montar_acoes(margem)
+        self._montar_opcoes(margem)
+
+        # ---- arquivos (empacotado por último: fica com o espaço que sobrar)
+        cartao_arq = self._cartao(self.raiz, fill="both", expand=True,
+                                  padx=margem, pady=(0, 14))
+        topo_arq = tk.Frame(cartao_arq, bg=CARTAO)
+        topo_arq.pack(fill="x", padx=16, pady=(14, 10))
+        self._rotulo_secao(topo_arq, "ARQUIVOS EM ENTRADA/").pack(side="left")
+        self.lbl_contagem = tk.Label(topo_arq, text="", bg=CARTAO, fg=SUAVE,
+                                     font=self.f_peq)
+        self.lbl_contagem.pack(side="left", padx=(10, 0))
+        ttk.Button(topo_arq, text="↻  Atualizar", style="Miudo.TButton",
+                   command=self._listar).pack(side="right")
+        ttk.Button(topo_arq, text="+  Adicionar", style="Miudo.TButton",
+                   command=self._adicionar).pack(side="right", padx=(0, 8))
+
+        moldura = tk.Frame(cartao_arq, bg=CARTAO)
+        moldura.pack(fill="both", expand=True, padx=16, pady=(0, 16))
+        self.lista = ttk.Treeview(moldura, style="Lista.Treeview",
+                                  columns=("arquivo", "tipo", "tamanho"),
+                                  show="headings", selectmode="extended", height=6)
+        self.lista.heading("arquivo", text="Arquivo", anchor="w")
+        self.lista.heading("tipo", text="Tipo", anchor="w")
+        self.lista.heading("tamanho", text="Tamanho", anchor="e")
+        self.lista.column("arquivo", anchor="w", stretch=True, minwidth=220)
+        self.lista.column("tipo", anchor="w", width=70, stretch=False)
+        self.lista.column("tamanho", anchor="e", width=90, stretch=False)
+        rolagem = ttk.Scrollbar(moldura, orient="vertical",
+                                style="Fina.Vertical.TScrollbar",
+                                command=self.lista.yview)
         self.lista.configure(yscrollcommand=rolagem.set)
         self.lista.pack(side="left", fill="both", expand=True)
-        rolagem.pack(side="right", fill="y")
-        self.lista.bind("<<ListboxSelect>>", lambda _e: self._mostrar_tamanho())
+        rolagem.pack(side="right", fill="y", padx=(4, 0))
+        self.lista.bind("<<TreeviewSelect>>", lambda _e: self._mostrar_selecao())
+        self.lista.bind("<Double-1>", lambda _e: self._narrar())
 
-        # ---- opções
-        op = ttk.LabelFrame(self.raiz, text=" Opções ")
-        op.pack(fill="x", **pad)
+    # ---- opções
+    def _montar_opcoes(self, margem: int) -> None:
+        cartao_op = self._cartao(self.raiz, side="bottom", fill="x",
+                                 padx=margem, pady=(0, 14))
+        self._rotulo_secao(cartao_op, "COMO NARRAR").pack(anchor="w", padx=16, pady=(14, 10))
 
-        linha_voz = ttk.Frame(op)
-        linha_voz.pack(fill="x", padx=8, pady=(8, 4))
-        ttk.Label(linha_voz, text="Voz:").pack(side="left")
+        linha_voz = tk.Frame(cartao_op, bg=CARTAO)
+        linha_voz.pack(fill="x", padx=16, pady=(0, 10))
+        tk.Label(linha_voz, text="Voz", bg=CARTAO, fg=SUAVE, font=self.f_corpo,
+                 width=8, anchor="w").pack(side="left")
         self.voz = tk.StringVar(value=self.cfg["voz"])
+        grupo_voz = tk.Frame(linha_voz, bg=TRILHO)
+        grupo_voz.pack(side="left")
         for v in caminhos.vozes_instaladas():
-            ttk.Radiobutton(linha_voz, text=v, value=v, variable=self.voz).pack(side="left", padx=(8, 0))
-        ttk.Button(linha_voz, text="Ouvir amostra", command=self._amostra).pack(side="left", padx=(16, 0))
+            ttk.Radiobutton(grupo_voz, text=v, value=v, variable=self.voz,
+                            style="Segmento.Toolbutton").pack(side="left", padx=1, pady=1)
+        self.bt_amostra = ttk.Button(linha_voz, text="▸  Ouvir amostra",
+                                     style="Miudo.TButton", command=self._amostra)
+        self.bt_amostra.pack(side="left", padx=(12, 0))
 
-        linha_fmt = ttk.Frame(op)
-        linha_fmt.pack(fill="x", padx=8, pady=4)
-        ttk.Label(linha_fmt, text="Formato:").pack(side="left")
+        linha_fmt = tk.Frame(cartao_op, bg=CARTAO)
+        linha_fmt.pack(fill="x", padx=16, pady=(0, 12))
+        tk.Label(linha_fmt, text="Formato", bg=CARTAO, fg=SUAVE, font=self.f_corpo,
+                 width=8, anchor="w").pack(side="left")
         disponiveis = plataforma.formatos_de_audio()
         inicial = self.cfg["formato"] if self.cfg["formato"] in disponiveis else disponiveis[0]
         self.formato = tk.StringVar(value=inicial)
+        grupo_fmt = tk.Frame(linha_fmt, bg=TRILHO)
+        grupo_fmt.pack(side="left")
         for f in disponiveis:
-            ttk.Radiobutton(linha_fmt, text=f, value=f, variable=self.formato).pack(side="left", padx=(8, 0))
+            ttk.Radiobutton(grupo_fmt, text=f, value=f, variable=self.formato,
+                            style="Segmento.Toolbutton").pack(side="left", padx=1, pady=1)
         if "mp3" not in disponiveis:
-            ttk.Label(linha_fmt, text="(mp3 precisa do ffmpeg)",
-                      foreground="#a60").pack(side="left", padx=(10, 0))
+            tk.Label(linha_fmt, text="mp3 precisa do ffmpeg", bg=CARTAO, fg=AVISO,
+                     font=self.f_peq).pack(side="left", padx=(12, 0))
 
+        opcoes = tk.Frame(cartao_op, bg=CARTAO)
+        opcoes.pack(fill="x", padx=16, pady=(0, 14))
         self.guardar_texto = tk.BooleanVar(value=True)
         self.usar_pronuncia = tk.BooleanVar(value=self.cfg["aplicar_pronuncia"])
-        ttk.Checkbutton(op, text="Salvar também o texto limpo em texto/",
-                        variable=self.guardar_texto).pack(anchor="w", padx=8)
+        ttk.Checkbutton(opcoes, text="Salvar também o texto limpo em texto/",
+                        variable=self.guardar_texto,
+                        style="Cartao.TCheckbutton").pack(anchor="w")
         n = len(caminhos.pronuncia())
-        ttk.Checkbutton(op, text=f"Aplicar a tabela de pronúncia ({n} entradas)",
-                        variable=self.usar_pronuncia).pack(anchor="w", padx=8, pady=(0, 8))
+        ttk.Checkbutton(opcoes, text=f"Aplicar a tabela de pronúncia ({n} entradas)",
+                        variable=self.usar_pronuncia,
+                        style="Cartao.TCheckbutton").pack(anchor="w")
 
-        # ---- ações
-        acoes = ttk.Frame(self.raiz)
-        acoes.pack(fill="x", **pad)
-        self.bt_narrar = ttk.Button(acoes, text="Narrar", command=self._narrar)
+    # ---- ações
+    def _montar_acoes(self, margem: int) -> None:
+        acoes = tk.Frame(self.raiz, bg=FUNDO)
+        self.bt_narrar = ttk.Button(acoes, text="Narrar", style="Acento.TButton",
+                                    command=self._narrar)
         self.bt_narrar.pack(side="left")
         self.bt_converter = ttk.Button(acoes, text="Só converter para texto",
-                                       command=self._converter)
-        self.bt_converter.pack(side="left", padx=6)
-        self.bt_tocar = ttk.Button(acoes, text="Tocar último áudio",
+                                       style="Claro.TButton", command=self._converter)
+        self.bt_converter.pack(side="left", padx=(10, 0))
+        ttk.Button(acoes, text="Abrir saída", style="Claro.TButton",
+                   command=lambda: self._abrir(caminhos.SAIDA)).pack(side="right")
+        self.bt_tocar = ttk.Button(acoes, text="▸  Tocar último", style="Claro.TButton",
                                    command=self._tocar, state="disabled")
-        self.bt_tocar.pack(side="right")
-        ttk.Button(acoes, text="Abrir saida/",
-                   command=lambda: self._abrir(caminhos.SAIDA)).pack(side="right", padx=6)
+        self.bt_tocar.pack(side="right", padx=(0, 10))
 
-        self.barra_progresso = ttk.Progressbar(self.raiz, mode="indeterminate")
-        self.barra_progresso.pack(fill="x", padx=12)
+        # Altura fixa para a barra aparecer e sumir sem empurrar o resto.
+        self.trilho_progresso = tk.Frame(self.raiz, bg=FUNDO, height=14)
+        self.trilho_progresso.pack(side="bottom", fill="x", padx=margem)
+        self.trilho_progresso.pack_propagate(False)
+        self.barra_progresso = ttk.Progressbar(
+            self.trilho_progresso, mode="indeterminate",
+            style="Fina.Horizontal.TProgressbar")
 
-        # ---- log
-        reg = ttk.LabelFrame(self.raiz, text=" O que está acontecendo ")
-        reg.pack(fill="both", expand=True, **pad)
-        moldura2 = ttk.Frame(reg)
-        moldura2.pack(fill="both", expand=True, padx=8, pady=8)
-        self.log = tk.Text(moldura2, height=9, wrap="word", state="disabled",
-                           font=("monospace", 9), background="#f7f7f7", relief="flat")
-        rol2 = ttk.Scrollbar(moldura2, orient="vertical", command=self.log.yview)
-        self.log.configure(yscrollcommand=rol2.set)
+        # Empacotado depois da barra, de propósito: com side="bottom", quem é
+        # empacotado por último fica por cima — os botões acima do progresso.
+        acoes.pack(side="bottom", fill="x", padx=margem, pady=(0, 4))
+
+    # ---- registro
+    def _montar_registro(self, margem: int) -> None:
+        cartao_log = self._cartao(self.raiz, side="bottom", fill="x",
+                                  padx=margem, pady=(0, 12))
+        self._rotulo_secao(cartao_log, "ATIVIDADE").pack(anchor="w", padx=16, pady=(14, 8))
+        moldura_log = tk.Frame(cartao_log, bg=CARTAO)
+        moldura_log.pack(fill="both", expand=True, padx=16, pady=(0, 16))
+        self.log = tk.Text(moldura_log, height=6, wrap="word", state="disabled",
+                           font=self.f_log, background=CARTAO, foreground="#4A5163",
+                           relief="flat", borderwidth=0, highlightthickness=0,
+                           padx=2, pady=2, spacing1=1, spacing3=2, cursor="arrow")
+        rol_log = ttk.Scrollbar(moldura_log, orient="vertical",
+                                style="Fina.Vertical.TScrollbar", command=self.log.yview)
+        self.log.configure(yscrollcommand=rol_log.set)
         self.log.pack(side="left", fill="both", expand=True)
-        rol2.pack(side="right", fill="y")
+        rol_log.pack(side="right", fill="y", padx=(4, 0))
+        self.log.tag_configure("titulo", foreground=TINTA, font=self.f_log_forte,
+                               spacing1=8)
+        self.log.tag_configure("ok", foreground=SUCESSO)
+        self.log.tag_configure("erro", foreground=ERRO)
+        self.log.tag_configure("aviso", foreground=AVISO)
+        self.log.tag_configure("suave", foreground=SUAVE)
 
-        self.status = ttk.Label(self.raiz, text="pronto", foreground="#666", anchor="w")
-        self.status.pack(fill="x", padx=12, pady=(0, 10))
+    # ---- rodapé
+    def _montar_rodape(self, margem: int) -> None:
+        rodape = tk.Frame(self.raiz, bg=FUNDO)
+        rodape.pack(side="bottom", fill="x", padx=margem, pady=(0, 16))
+        self.ponto = tk.Label(rodape, text="●", bg=FUNDO, fg=SUCESSO, font=(self.f_peq[0], 8))
+        self.ponto.pack(side="left")
+        self.status = tk.Label(rodape, text="pronto", bg=FUNDO, fg=SUAVE,
+                               font=self.f_peq, anchor="w")
+        self.status.pack(side="left", padx=(6, 0))
 
-    # -------------------------------------------------------------- auxiliar
+    # --------------------------------------------------------------- auxiliar
 
-    def _escrever(self, texto: str) -> None:
+    def _escrever(self, texto: str, tag: str | None = None) -> None:
         self.log.configure(state="normal")
-        self.log.insert("end", texto + "\n")
+        self.log.insert("end", texto + "\n", tag or ())
         self.log.see("end")
         self.log.configure(state="disabled")
+
+    def _definir_status(self, texto: str, cor: str = SUAVE) -> None:
+        self.status.configure(text=texto)
+        self.ponto.configure(fg=cor)
 
     def _listar(self) -> None:
         self.arquivos = sorted(
             p for p in caminhos.ENTRADA.iterdir()
             if p.is_file() and p.suffix.lower() in extrair.SUPORTADOS
         )
-        self.lista.delete(0, "end")
-        for a in self.arquivos:
-            self.lista.insert("end", f"  {a.name}")
-        self.lbl_contagem.configure(text=f"{len(self.arquivos)} arquivo(s)")
+        self.lista.delete(*self.lista.get_children())
+        for i, a in enumerate(self.arquivos):
+            self.lista.insert("", "end", iid=str(i), values=(
+                a.name,
+                a.suffix.lstrip(".").upper(),
+                _tamanho_legivel(a.stat().st_size),
+            ))
+        self.lbl_contagem.configure(
+            text=f"{len(self.arquivos)} arquivo(s)" if self.arquivos else "vazia")
         if not self.arquivos:
-            self._escrever(f"entrada/ está vazia. Use 'Adicionar arquivo…' ou copie um "
-                           f".pdf, .md ou .txt para {caminhos.ENTRADA}")
+            self._escrever("entrada/ está vazia — use “+ Adicionar” ou copie um "
+                           f".pdf, .md ou .txt para {caminhos.ENTRADA}", "suave")
 
-    def _mostrar_tamanho(self) -> None:
-        sel = self.lista.curselection()
+    def _saudacao(self) -> None:
+        """Primeira linha do registro, para o painel não abrir vazio."""
+        if not self.arquivos:
+            return                          # _listar já explicou a pasta vazia
+        self._escrever("Escolha um ou mais arquivos na lista e clique em Narrar. "
+                       "Dá para marcar vários de uma vez.", "suave")
+
+    def _mostrar_selecao(self) -> None:
+        sel = self.lista.selection()
         if not sel:
+            self._definir_status("pronto")
             return
-        total = sum(self.arquivos[i].stat().st_size for i in sel)
-        self.status.configure(text=f"{len(sel)} selecionado(s), {total // 1024} KB")
+        total = sum(self.arquivos[int(i)].stat().st_size for i in sel)
+        self._definir_status(
+            f"{len(sel)} selecionado(s) · {_tamanho_legivel(total)}", ACENTO)
 
     def _selecionados(self) -> list[Path]:
-        return [self.arquivos[i] for i in self.lista.curselection()]
+        return [self.arquivos[int(i)] for i in self.lista.selection()]
 
     def _adicionar(self) -> None:
         escolhidos = filedialog.askopenfilenames(
@@ -166,10 +554,10 @@ class Janela:
             origem = Path(c)
             destino = caminhos.ENTRADA / origem.name
             if destino.exists():
-                self._escrever(f"já existe em entrada/: {origem.name}")
+                self._escrever(f"já existe em entrada/: {origem.name}", "aviso")
                 continue
             shutil.copy2(origem, destino)
-            self._escrever(f"copiado para entrada/: {origem.name}")
+            self._escrever(f"copiado para entrada/: {origem.name}", "ok")
         self._listar()
 
     def _abrir(self, pasta: Path) -> None:
@@ -178,19 +566,31 @@ class Janela:
 
     def _tocar(self) -> None:
         if self.ultimo_audio and plataforma.tocar(self.ultimo_audio):
-            self.status.configure(text=f"tocando {self.ultimo_audio.name}")
+            self._definir_status(f"tocando {self.ultimo_audio.name}", ACENTO)
 
-    def _travar(self, travado: bool) -> None:
+    def _travar(self, travado: bool, determinado: bool = False) -> None:
+        """Tranca os botões enquanto trabalha.
+
+        `determinado` troca a barra de vaivém por uma que enche de verdade —
+        no download dá para saber quanto falta, na síntese não.
+        """
         self.trabalhando = travado
         estado = "disabled" if travado else "normal"
-        for b in (self.bt_narrar, self.bt_converter):
+        for b in (self.bt_narrar, self.bt_converter, self.bt_amostra,
+                  self.bt_atualizar):
             b.configure(state=estado)
         if travado:
-            self.barra_progresso.start(12)
+            self.barra_progresso.configure(
+                mode="determinate" if determinado else "indeterminate",
+                maximum=100, value=0)
+            self.barra_progresso.pack(fill="x", pady=(5, 0))
+            if not determinado:
+                self.barra_progresso.start(12)
         else:
             self.barra_progresso.stop()
+            self.barra_progresso.pack_forget()
 
-    # ------------------------------------------------- trabalho em segundo plano
+    # ----------------------------------------------- trabalho em segundo plano
 
     def _rodar(self, alvo, *args) -> None:
         """Roda em thread para a janela não congelar durante a síntese."""
@@ -207,9 +607,11 @@ class Janela:
             except queue.Empty:
                 break
             if tipo == "log":
-                self._escrever(valor)
+                texto, tag = valor
+                self._escrever(texto, tag)
             elif tipo == "status":
-                self.status.configure(text=valor)
+                texto, cor = valor
+                self._definir_status(texto, cor)
             elif tipo == "audio":
                 self.ultimo_audio = valor
                 self.bt_tocar.configure(state="normal")
@@ -217,58 +619,84 @@ class Janela:
                 self._travar(False)
             elif tipo == "erro":
                 messagebox.showerror("narrar", valor)
+            elif tipo == "progresso":
+                self._mostrar_progresso(*valor)
+            elif tipo == "atualizacao":
+                # destrava antes de perguntar: a caixa de diálogo é modal e
+                # segura esta fila até a pessoa responder
+                self._travar(False)
+                self._tratar_novidade(*valor)
+            elif tipo == "reiniciar":
+                self._travar(False)
+                messagebox.showinfo(
+                    "narrar",
+                    f"A {valor} foi baixada.\n\nO narrar vai fechar agora e "
+                    "abrir de novo já atualizado.")
+                self.raiz.destroy()
+                return                      # janela fechada: não reagenda
         self.raiz.after(120, self._drenar_fila)
 
-    def _narrar(self) -> None:
-        alvos = self._selecionados()
-        if not alvos:
+    def _diga(self, texto: str, tag: str | None = None) -> None:
+        self.fila.put(("log", (texto, tag)))
+
+    def _estado(self, texto: str, cor: str = SUAVE) -> None:
+        self.fila.put(("status", (texto, cor)))
+
+    def _pedir(self, alvo, *args) -> None:
+        """Exige seleção antes de disparar o trabalho."""
+        if not self._selecionados():
             messagebox.showinfo("narrar", "Escolha ao menos um arquivo na lista.")
             return
-        self._rodar(self._trabalho_narrar, alvos, self.voz.get(), self.formato.get(),
-                    self.guardar_texto.get(), self.usar_pronuncia.get())
+        self._rodar(alvo, *args)
+
+    def _narrar(self) -> None:
+        if self.trabalhando:
+            return
+        self._pedir(self._trabalho_narrar, self._selecionados(), self.voz.get(),
+                    self.formato.get(), self.guardar_texto.get(),
+                    self.usar_pronuncia.get())
 
     def _converter(self) -> None:
-        alvos = self._selecionados()
-        if not alvos:
-            messagebox.showinfo("narrar", "Escolha ao menos um arquivo na lista.")
-            return
-        self._rodar(self._trabalho_converter, alvos)
+        self._pedir(self._trabalho_converter, self._selecionados())
 
     def _amostra(self) -> None:
         self._rodar(self._trabalho_amostra, self.voz.get())
 
-    # ------------------------------------------------------------- os trabalhos
+    # ------------------------------------------------------------ os trabalhos
 
     def _trabalho_narrar(self, alvos, voz, formato, guardar, pronunciar) -> None:
         cfg = caminhos.config()
         tabela = caminhos.pronuncia() if pronunciar else {}
         for arq in alvos:
             try:
-                self.fila.put(("log", f"\n{arq.name}"))
-                self.fila.put(("status", f"lendo {arq.name}…"))
+                self._diga(arq.name, "titulo")
+                self._estado(f"lendo {arq.name}…", ACENTO)
                 texto = extrair.de_arquivo(arq)
-                self.fila.put(("log", f"  lido   {extrair.resumo(texto)}"))
+                self._diga(f"  lido   {extrair.resumo(texto)}", "suave")
 
                 if guardar:
                     destino_txt = caminhos.TEXTO / f"{arq.stem}.md"
                     destino_txt.write_text(texto + "\n", encoding="utf-8")
-                    self.fila.put(("log", f"  texto  texto/{destino_txt.name}"))
+                    self._diga(f"  texto  texto/{destino_txt.name}", "suave")
 
                 destino = caminhos.SAIDA / f"{arq.stem}.{formato}"
-                self.fila.put(("status", f"gerando áudio com a voz '{voz}'… pode levar alguns segundos"))
-                self.fila.put(("log", f"  falando com a voz '{voz}'…"))
+                self._estado(f"gerando áudio com a voz '{voz}'… pode levar alguns segundos",
+                             ACENTO)
+                self._diga(f"  falando com a voz '{voz}'…", "suave")
                 r = falar.sintetizar(texto, destino, voz=voz,
                                      qualidade_mp3=cfg["qualidade_mp3"], pronuncia=tabela)
-                extra = f", {r['trocas_de_pronuncia']} trocas de pronúncia" if r["trocas_de_pronuncia"] else ""
                 if r.get("virou_wav"):
-                    self.fila.put(("log", "  aviso  sem ffmpeg nesta máquina: gravei WAV em vez de MP3"))
-                minutos = f"{int(r['segundos'] // 60)}:{int(r['segundos'] % 60):02d}"
+                    self._diga("  aviso  sem ffmpeg nesta máquina: gravei WAV em vez de MP3",
+                               "aviso")
+                extra = (f", {r['trocas_de_pronuncia']} trocas de pronúncia"
+                         if r["trocas_de_pronuncia"] else "")
                 real = r["arquivo"]
-                self.fila.put(("log", f"  áudio  saida/{real.name}  ({minutos}, {r['kb']} KB{extra})"))
+                self._diga(f"  áudio  saida/{real.name}  "
+                           f"({_mmss(r['segundos'])}, {r['kb']} KB{extra})", "ok")
                 self.fila.put(("audio", real))
             except (extrair.ExtracaoError, falar.FalaError) as e:
-                self.fila.put(("log", f"  ERRO: {e}"))
-        self.fila.put(("status", "pronto"))
+                self._diga(f"  erro   {e}", "erro")
+        self._estado("pronto", SUCESSO)
         self.fila.put(("fim", None))
 
     def _trabalho_converter(self, alvos) -> None:
@@ -277,27 +705,128 @@ class Janela:
                 texto = extrair.de_arquivo(arq)
                 destino = caminhos.TEXTO / f"{arq.stem}.md"
                 destino.write_text(texto + "\n", encoding="utf-8")
-                self.fila.put(("log", f"\n{arq.name}\n  texto  texto/{destino.name}  "
-                                      f"({extrair.resumo(texto)})"))
+                self._diga(arq.name, "titulo")
+                self._diga(f"  texto  texto/{destino.name}  ({extrair.resumo(texto)})", "ok")
             except extrair.ExtracaoError as e:
-                self.fila.put(("log", f"  ERRO em {arq.name}: {e}"))
-        self.fila.put(("status", "pronto"))
+                self._diga(f"  erro em {arq.name}: {e}", "erro")
+        self._estado("pronto", SUCESSO)
         self.fila.put(("fim", None))
 
     def _trabalho_amostra(self, voz) -> None:
         try:
-            destino = caminhos.SAIDA / "amostras" / f"voz-{voz}.mp3"
-            self.fila.put(("status", f"gerando amostra da voz '{voz}'…"))
+            formato = plataforma.formatos_de_audio()[0]
+            destino = caminhos.SAIDA / "amostras" / f"voz-{voz}.{formato}"
+            self._estado(f"gerando amostra da voz '{voz}'…", ACENTO)
             r = falar.sintetizar(FRASE_AMOSTRA, destino, voz=voz)
-            self.fila.put(("log", f"\namostra da voz '{voz}': saida/amostras/{destino.name} "
-                                  f"({r['segundos']:.0f}s)"))
-            self.fila.put(("audio", destino))
-            plataforma.tocar(destino)
-            self.fila.put(("status", f"tocando a amostra da voz '{voz}'"))
+            real = r["arquivo"]
+            self._diga(f"amostra da voz '{voz}'", "titulo")
+            self._diga(f"  áudio  saida/amostras/{real.name}  ({r['segundos']:.0f}s)", "ok")
+            self.fila.put(("audio", real))
+            plataforma.tocar(real)
+            self._estado(f"tocando a amostra da voz '{voz}'", ACENTO)
         except falar.FalaError as e:
             self.fila.put(("erro", str(e)))
-            self.fila.put(("status", "pronto"))
+            self._estado("pronto", ERRO)
         self.fila.put(("fim", None))
+
+    # ------------------------------------------------------------ atualização
+
+    def _salvar_preferencia_atualizacao(self) -> None:
+        self.cfg = caminhos.config()
+        self.cfg["verificar_atualizacao"] = self.verificar_ao_abrir.get()
+        caminhos.salvar_config(self.cfg)
+
+    def _procurar_atualizacao(self, automatico: bool = False) -> None:
+        """Pergunta ao GitHub se há versão nova, sem segurar a janela."""
+        if self.trabalhando:
+            return
+        self._travar(True)
+        self._definir_status("procurando uma versão nova…", ACENTO)
+        threading.Thread(target=self._trabalho_verificar, args=(automatico,),
+                         daemon=True).start()
+
+    def _trabalho_verificar(self, automatico: bool) -> None:
+        try:
+            self.fila.put(("atualizacao", (atualizacao.verificar(), automatico, None)))
+        except atualizacao.AtualizacaoError as e:
+            self.fila.put(("atualizacao", (None, automatico, str(e))))
+
+    def _tratar_novidade(self, nov, automatico: bool, erro: str | None) -> None:
+        """Decide o que fazer com o resultado da consulta.
+
+        Quando a verificação foi automática, falha e “está em dia” só viram
+        linha no registro: quem abriu o app queria narrar, não ser interrompido.
+        """
+        atual = atualizacao.versao_atual()
+        if erro:
+            self._escrever(f"não deu para verificar atualização: {erro}", "aviso")
+            self._definir_status("pronto", SUAVE)
+            if not automatico:
+                messagebox.showwarning("narrar", f"Não consegui verificar:\n\n{erro}")
+            return
+
+        if nov is None:
+            self._escrever(f"você já está na versão mais nova (v{atual}).", "suave")
+            self._definir_status("pronto", SUCESSO)
+            if not automatico:
+                messagebox.showinfo("narrar", f"Tudo em dia.\n\nVocê já está na v{atual}.")
+            return
+
+        self._escrever(f"versão nova disponível: {nov.tag}", "titulo")
+        liberado, motivo = atualizacao.pode_instalar()
+        if not liberado:
+            self._escrever(f"  {motivo}", "aviso")
+            self._definir_status("pronto", SUAVE)
+            messagebox.showinfo(
+                "narrar", f"A {nov.tag} está disponível (você está na v{atual}).\n\n{motivo}")
+            return
+
+        if messagebox.askyesno("narrar", self._texto_da_novidade(nov, atual)):
+            self._travar(True, determinado=True)
+            threading.Thread(target=self._trabalho_instalar, args=(nov,),
+                             daemon=True).start()
+        else:
+            self._escrever("  atualização adiada", "suave")
+            self._definir_status("pronto", SUAVE)
+
+    def _texto_da_novidade(self, nov, atual: str) -> str:
+        tamanho = (_tamanho_legivel(nov.tamanho) if nov.tamanho
+                   else "tamanho não informado")
+        corpo = [f"A versão {nov.tag} está disponível.",
+                 f"Você está na v{atual}.",
+                 "",
+                 f"Download: {tamanho}"]
+        if nov.notas:
+            notas = nov.notas if len(nov.notas) <= 400 else nov.notas[:400].rstrip() + "…"
+            corpo += ["", "O que mudou:", notas]
+        corpo += ["", "Baixar e instalar agora?",
+                  "O narrar vai fechar e abrir de novo já atualizado."]
+        return "\n".join(corpo)
+
+    def _mostrar_progresso(self, lido: int, total: int) -> None:
+        if total:
+            self.barra_progresso.configure(value=lido * 100 / total)
+            self._definir_status(
+                f"baixando… {lido * 100 // total}%  "
+                f"({_tamanho_legivel(lido)} de {_tamanho_legivel(total)})", ACENTO)
+        else:
+            self._definir_status(f"baixando… {_tamanho_legivel(lido)}", ACENTO)
+
+    def _trabalho_instalar(self, nov) -> None:
+        try:
+            self._diga(f"  baixando {nov.tag}…", "suave")
+            pacote = atualizacao.baixar(
+                nov, lambda lido, total: self.fila.put(("progresso", (lido, total))))
+            self._diga(f"  baixado  {_tamanho_legivel(pacote.stat().st_size)}", "suave")
+            self._estado("preparando a troca dos arquivos…", ACENTO)
+            atualizacao.instalar(pacote)
+            self._diga("  troca agendada — o app vai reabrir sozinho", "ok")
+            self.fila.put(("reiniciar", nov.tag))
+        except atualizacao.AtualizacaoError as e:
+            self._diga(f"  erro   {e}", "erro")
+            self._estado("pronto", ERRO)
+            self.fila.put(("erro", f"A atualização falhou:\n\n{e}"))
+            self.fila.put(("fim", None))
 
     def rodar(self) -> None:
         self.raiz.mainloop()
@@ -307,7 +836,8 @@ def abrir() -> int:
     try:
         Janela().rodar()
     except tk.TclError as e:
-        print(f"não foi possível abrir a janela: {e}", file=__import__("sys").stderr)
-        print("sem ambiente gráfico? use o modo terminal: narrar --help", file=__import__("sys").stderr)
+        import sys
+        print(f"não foi possível abrir a janela: {e}", file=sys.stderr)
+        print("sem ambiente gráfico? use o modo terminal: narrar --help", file=sys.stderr)
         return 1
     return 0

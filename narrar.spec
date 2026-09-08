@@ -26,9 +26,17 @@ for sufixo in (".onnx", ".onnx.json"):
     if arquivo.exists():
         dados.append((str(arquivo), "vozes"))
 
+# O VERSION vai embutido: é por ele que o app se compara com a última release.
+# Embutido, e não solto ao lado do executável, para a atualização não precisar
+# lembrar de reescrever mais um arquivo — a versão vem junto com o binário.
+if (RAIZ / "VERSION").exists():
+    dados.append((str(RAIZ / "VERSION"), "."))
+
 ocultos = [
     "lib.interface",     # importado dentro de função, o scanner não acha
     "lib.plataforma",
+    "lib.ambiente",
+    "lib.atualizacao",
     "pypdf",
 ]
 

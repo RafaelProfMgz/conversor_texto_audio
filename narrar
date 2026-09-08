@@ -17,7 +17,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from lib import caminhos, extrair, falar, plataforma
+from lib import ambiente
+
+# Antes de qualquer coisa: se as dependências estiverem no .venv e não neste
+# Python, o processo se reapresenta lá. Só volta daqui se não deu para trocar.
+_faltando = ambiente.preparar(Path(__file__).resolve())
+
+from lib import atualizacao, caminhos, extrair, falar, plataforma
 
 FRASE_AMOSTRA = ("Esta é uma amostra da voz. O rato roeu a roupa do rei de Roma, "
                  "e a rainha, com raiva, resolveu remendar.")
@@ -106,6 +112,24 @@ def amostras(voz_unica: str | None = None) -> None:
         print(f"  {v:<8} {mmss(r['segundos'])}  {r['kb']} KB  ({r['modelo']})")
 
 
+def procurar_atualizacao() -> int:
+    """Mostra se há versão nova. A instalação em si mora no update.py."""
+    atual = atualizacao.versao_atual()
+    print(f"\nversão atual: v{atual}")
+    try:
+        nov = atualizacao.verificar()
+    except atualizacao.AtualizacaoError as e:
+        print(f"  não deu para verificar: {e}")
+        return 1
+    if nov is None:
+        print("  você já está na versão mais nova.")
+        return 0
+    print(f"  versão nova disponível: {nov.tag}")
+    liberado, motivo = atualizacao.pode_instalar()
+    print(f"  instale com ./atualizar" if liberado else f"  {motivo}")
+    return 0
+
+
 def configurar() -> None:
     """Edita a config pelo menu."""
     cfg = caminhos.config()
@@ -124,6 +148,9 @@ def configurar() -> None:
     p = input(f"aplicar a tabela de pronúncia? s/n (atual {'s' if cfg['aplicar_pronuncia'] else 'n'}): ").strip().lower()
     if p in ("s", "n"):
         cfg["aplicar_pronuncia"] = p == "s"
+    v = input(f"procurar versão nova ao abrir o app? s/n (atual {'s' if cfg['verificar_atualizacao'] else 'n'}): ").strip().lower()
+    if v in ("s", "n"):
+        cfg["verificar_atualizacao"] = v == "s"
     caminhos.salvar_config(cfg)
     print(f"\nsalvo em {(caminhos.CONFIG / 'config.json').relative_to(caminhos.RAIZ)}")
 
@@ -158,6 +185,7 @@ def menu() -> int:
 │  4  gerar amostra das vozes
 │  5  configurar
 │  6  abrir a interface gráfica
+│  7  procurar atualização
 │  0  sair
 └────────────────────────────────────────────────────""")
         op = input("opção: ").strip()
@@ -205,6 +233,8 @@ def menu() -> int:
             from lib import interface
             interface.abrir()
             cfg = caminhos.config()
+        elif op == "7":
+            procurar_atualizacao()
         else:
             print("opção inválida")
 
@@ -212,6 +242,9 @@ def menu() -> int:
 # --------------------------------------------------------------------- cli
 
 def main() -> int:
+    if _faltando:
+        sys.exit(ambiente.recado(_faltando))
+
     caminhos.garantir_pastas()
 
     p = argparse.ArgumentParser(
@@ -228,7 +261,17 @@ def main() -> int:
     p.add_argument("--amostras", action="store_true", help="gerar amostra de cada voz")
     p.add_argument("--ui", "--janela", dest="ui", action="store_true",
                    help="abrir a interface gráfica")
+    p.add_argument("--versao", action="store_true", help="mostrar a versão")
+    p.add_argument("--atualizacao", action="store_true",
+                   help="procurar uma versão nova no GitHub")
     a = p.parse_args()
+
+    if a.versao:
+        print(f"narrar v{atualizacao.versao_atual()}")
+        return 0
+
+    if a.atualizacao:
+        return procurar_atualizacao()
 
     if a.ui:
         from lib import interface

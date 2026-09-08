@@ -4,6 +4,12 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from lib import ambiente
+
+# As dependências moram no .venv; se este Python não as tem, troca de Python.
+ambiente.preparar(Path(__file__).resolve())
+
 from lib import interface
 
 sys.exit(interface.abrir())

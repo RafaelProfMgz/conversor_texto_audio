@@ -22,6 +22,7 @@ PADRAO = {
     "qualidade_mp3": 4,
     "formato": "mp3",
     "aplicar_pronuncia": True,
+    "verificar_atualizacao": True,   # procurar versão nova ao abrir o app
 }
 
 
