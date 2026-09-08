@@ -82,21 +82,26 @@ O nome do arquivo de saída é o do arquivo de entrada — `capitulo.pdf` gera
 
 ## O código
 
-Três módulos, cada um sem saber do outro além do necessário:
+Cada módulo sem saber do outro além do necessário:
 
 | Arquivo | O que faz | O que ele **não** sabe |
 |---|---|---|
 | `lib/caminhos.py` | onde as coisas moram, lê e grava a config | nada de PDF nem de áudio |
 | `lib/extrair.py` | arquivo → texto limpo | nada de Piper nem de voz |
-| `lib/falar.py` | texto → `.mp3`/`.wav` | de onde o texto veio |
+| `lib/prosodia.py` | conserta pontuação, corta em frases com pausa | nada de voz nem de arquivo |
+| `lib/falar.py` | escolhe o motor e grava `.mp3`/`.wav` | de onde o texto veio |
+| `lib/vozes_ia.py` | a voz de IA: baixa o modelo, fonetiza, sintetiza | onde o áudio vai ser gravado |
 | `lib/interface.py` | a janela: mostrar e receber clique | como extrair ou sintetizar |
 | `narrar` | menu de terminal, argumentos, encadeamento | idem |
 | `narrar-ui` | abre só a janela | idem |
 
-Para plugar outro formato de entrada, o único arquivo a mexer é `extrair.py`. Para trocar
-o motor de voz, só `falar.py`. A janela e o terminal são duas cascas sobre os mesmos três
-módulos — nenhuma regra de negócio mora nelas, e é por isso que os dois modos nunca
-divergem de comportamento.
+Para plugar outro formato de entrada, o único arquivo a mexer é `extrair.py`. Para somar
+um motor de voz, é um módulo novo ao lado de `vozes_ia.py` mais um ramo em `falar.py` — o
+resto do app não muda. A janela e o terminal são duas cascas sobre os mesmos módulos:
+nenhuma regra de negócio mora nelas, e é por isso que os dois modos nunca divergem.
+
+O `prosodia.py` fica fora do caminho do piper de propósito, para o comportamento de hoje
+não mudar sozinho: quem usa a normalização e as pausas é a voz de IA.
 
 ## O que a extração conserta
 
@@ -130,39 +135,77 @@ fez, então dá para ver se a tabela está pegando.
 
 ## Vozes
 
-Três vozes pt-BR de qualidade *medium*: `faber` (padrão, a mais rápida), `cadu` e `jeff`.
-Rode `narrar --amostras` e ouça `saida/amostras/` para escolher; troque o padrão pela
-opção 5 do menu.
+São dois motores. Escolha na janela, na opção 5 do menu, ou por flag.
 
-Para instalar outra voz:
+### piper — o padrão
+
+Três vozes pt-BR *medium*: `faber` (padrão), `cadu` e `jeff`. Roda a ~25x o tempo real,
+já vem instalado e não baixa nada. Para instalar outra voz:
 
 ```bash
 cd ~/Documentos/audio/vozes
 ~/.local/share/uv/tools/piper-tts/bin/python -m piper.download_voices pt_BR-edresson-low --data-dir .
 ```
 
+### voz de IA — kokoro
+
+Soa mais natural e respeita a pontuação, ao preço de ~4x o tempo real (um capítulo de
+25 min de áudio leva ~7 min). Três vozes: `alex` (padrão), `santa` e `dora`.
+
+```bash
+narrar capitulo.pdf --ia                    # voz de IA, ritmo padrão
+narrar capitulo.pdf --ia -v dora --ritmo calmo
+narrar capitulo.pdf --piper                 # força o piper, ignorando a config
+```
+
+O modelo tem 338 MB e **não vem no pacote**: é baixado na primeira vez que a voz de IA é
+usada e fica em `vozes/kokoro/`. O app pergunta antes de baixar.
+
+### Ritmo
+
+Só vale para a voz de IA. Narração profissional de audiolivro fica entre 150 e 160
+palavras por minuto; medido num trecho de referência:
+
+| ritmo | palavras/min | quando usar |
+|---|---|---|
+| `ok` | ~168 | corrido, para ouvir rápido |
+| `pausado` | ~153 | **padrão** — o ritmo de audiolivro |
+| `calmo` | ~145 | pausa maior e fala mais lenta |
+
+A diferença é pausa de verdade entre as frases, proporcional ao sinal de pontuação:
+parágrafo respira mais que ponto, ponto mais que vírgula. Nenhum motor de TTS faz isso
+por conta própria — os dois leem a 190 palavras por minuto se ninguém mandar parar.
+
 ## Dependências
 
 | O que | Como instalar | Para que |
 |---|---|---|
-| `piper-tts` | `uv tool install piper-tts` | a síntese de voz |
+| `piper-tts` | `uv pip install -r requirements.txt` | a síntese de voz e a fonetização |
+| `kokoro-onnx` | `uv pip install -r requirements.txt` | a voz de IA |
+| `pypdf` | `uv pip install -r requirements.txt` | extração do PDF sem poppler |
 | `ffmpeg` | gerenciador de pacotes | wav → mp3 |
 | `pdftotext` | pacote `poppler-utils` | extração do PDF |
 | `ffplay` | vem com o ffmpeg | tocar o áudio pela janela |
 | `tkinter` | vem com o Python | a janela |
 
-Tudo já está instalado. Python 3.13, e nenhuma dependência Python além da biblioteca
-padrão — o `tkinter` da janela também é padrão.
+Python 3.13. As dependências ficam no `.venv` do projeto e o `./narrar` o encontra
+sozinho — não precisa ativar nada. O `tkinter` da janela vem com o Python.
 
-O app não faz chamada de rede em nenhum ponto: sem chave de API, sem serviço, sem
-internet. Desligue o wi-fi e ele funciona igual.
+**Rede.** A síntese é toda local: nenhuma chamada de API, nenhuma chave, nenhum áudio sai
+da máquina. A internet é usada em exatamente dois momentos, os dois avulsos e opcionais:
+procurar versão nova (pode desligar nos ajustes) e baixar o modelo da voz de IA na
+primeira vez. Fora isso, funciona com o wi-fi desligado.
 
 ## Limitações
 
 A voz é neutra e não interpreta: diálogo com travessão ou aspas sai no mesmo tom da
-narração, então cena com muita fala trocada fica difícil de acompanhar. Velocidade é fixa
-— para acelerar, use o próprio player. E é TTS neural, não voz humana: soa bem melhor que
-o `espeak`, mas a prosódia às vezes escorrega em número e sigla.
+narração, então cena com muita fala trocada fica difícil de acompanhar. O ritmo se ajusta
+em três níveis na voz de IA, mas no piper a velocidade é fixa — para acelerar, use o
+próprio player. E é TTS neural, não voz humana: soa bem melhor que o `espeak`, mas a
+prosódia às vezes escorrega em número e sigla.
+
+A voz de IA tem só três vozes pt-BR, e não roda em GPU aqui: em CPU são ~4x o tempo real,
+contra ~25x do piper. Para um livro inteiro, o piper ainda é o caminho mais rápido.
 # conversor_texto_audio
 # conversor_texto_audio
 # conversor_texto_audio

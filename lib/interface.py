@@ -15,7 +15,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, font as tkfont, messagebox, ttk
 
-from . import ambiente, atualizacao, caminhos, extrair, falar, plataforma
+from . import ambiente, atualizacao, caminhos, extrair, falar, plataforma, prosodia
 
 FRASE_AMOSTRA = ("Esta é uma amostra da voz. O rato roeu a roupa do rei de Roma, "
                  "e a rainha, com raiva, resolveu remendar.")
@@ -394,19 +394,47 @@ class Janela:
                                  padx=margem, pady=(0, 14))
         self._rotulo_secao(cartao_op, "COMO NARRAR").pack(anchor="w", padx=16, pady=(14, 10))
 
+        linha_motor = tk.Frame(cartao_op, bg=CARTAO)
+        linha_motor.pack(fill="x", padx=16, pady=(0, 10))
+        tk.Label(linha_motor, text="Motor", bg=CARTAO, fg=SUAVE, font=self.f_corpo,
+                 width=8, anchor="w").pack(side="left")
+        self.engine = tk.StringVar(value=self.cfg["engine"])
+        grupo_motor = tk.Frame(linha_motor, bg=TRILHO)
+        grupo_motor.pack(side="left")
+        for valor, rotulo in ((falar.PIPER, "piper"), (falar.IA, "voz de IA")):
+            ttk.Radiobutton(grupo_motor, text=rotulo, value=valor, variable=self.engine,
+                            style="Segmento.Toolbutton",
+                            command=self._trocar_motor).pack(side="left", padx=1, pady=1)
+        self.lbl_motor = tk.Label(linha_motor, text="", bg=CARTAO, fg=SUAVE,
+                                  font=self.f_peq)
+        self.lbl_motor.pack(side="left", padx=(12, 0))
+
+        # A voz muda com o motor: 'faber' não existe no kokoro nem 'alex' no
+        # piper. Os botões desta linha são refeitos a cada troca.
         linha_voz = tk.Frame(cartao_op, bg=CARTAO)
         linha_voz.pack(fill="x", padx=16, pady=(0, 10))
         tk.Label(linha_voz, text="Voz", bg=CARTAO, fg=SUAVE, font=self.f_corpo,
                  width=8, anchor="w").pack(side="left")
         self.voz = tk.StringVar(value=self.cfg["voz"])
-        grupo_voz = tk.Frame(linha_voz, bg=TRILHO)
-        grupo_voz.pack(side="left")
-        for v in caminhos.vozes_instaladas():
-            ttk.Radiobutton(grupo_voz, text=v, value=v, variable=self.voz,
-                            style="Segmento.Toolbutton").pack(side="left", padx=1, pady=1)
+        self.voz_ia = tk.StringVar(value=self.cfg["voz_ia"])
+        self.grupo_voz = tk.Frame(linha_voz, bg=TRILHO)
+        self.grupo_voz.pack(side="left")
         self.bt_amostra = ttk.Button(linha_voz, text="▸  Ouvir amostra",
                                      style="Miudo.TButton", command=self._amostra)
         self.bt_amostra.pack(side="left", padx=(12, 0))
+
+        self.linha_ritmo = tk.Frame(cartao_op, bg=CARTAO)
+        tk.Label(self.linha_ritmo, text="Ritmo", bg=CARTAO, fg=SUAVE, font=self.f_corpo,
+                 width=8, anchor="w").pack(side="left")
+        self.ritmo = tk.StringVar(value=self.cfg["ritmo"])
+        grupo_ritmo = tk.Frame(self.linha_ritmo, bg=TRILHO)
+        grupo_ritmo.pack(side="left")
+        for nome, palavras in (("ok", "168"), ("pausado", "153"), ("calmo", "145")):
+            ttk.Radiobutton(grupo_ritmo, text=nome, value=nome, variable=self.ritmo,
+                            style="Segmento.Toolbutton",
+                            command=self._salvar_preferencia_voz).pack(side="left", padx=1, pady=1)
+        tk.Label(self.linha_ritmo, text="pausado ≈ 153 palavras/min, o ritmo de audiolivro",
+                 bg=CARTAO, fg=SUAVE, font=self.f_peq).pack(side="left", padx=(12, 0))
 
         linha_fmt = tk.Frame(cartao_op, bg=CARTAO)
         linha_fmt.pack(fill="x", padx=16, pady=(0, 12))
@@ -435,6 +463,91 @@ class Janela:
         ttk.Checkbutton(opcoes, text=f"Aplicar a tabela de pronúncia ({n} entradas)",
                         variable=self.usar_pronuncia,
                         style="Cartao.TCheckbutton").pack(anchor="w")
+
+        self._cartao_opcoes = cartao_op
+        self._linha_opcoes = opcoes
+        self._trocar_motor()            # desenha voz e ritmo do motor ativo
+
+    def _confirmar_modelo_ia(self) -> bool:
+        """Pergunta sobre o download de 338 MB. Roda na thread da janela.
+
+        Perguntar de dentro da thread de trabalho travaria o Tk: caixa modal
+        só pode ser aberta por quem é dono do laço de eventos.
+        """
+        from . import vozes_ia
+
+        if vozes_ia.instalado():
+            return True
+        mb = vozes_ia.falta_baixar() / 1e6
+        return messagebox.askyesno(
+            "narrar",
+            f"A voz de IA precisa baixar o modelo dela ({mb:.0f} MB), "
+            "uma única vez.\n\nBaixar agora?")
+
+    def _garantir_modelo_ia(self) -> bool:
+        """Baixa o modelo, já autorizado. Roda na thread de trabalho."""
+        from . import vozes_ia
+
+        if vozes_ia.instalado():
+            return True
+        self._estado("baixando o modelo da voz de IA…", ACENTO)
+        try:
+            vozes_ia.baixar(progresso=lambda lido, total:
+                            self.fila.put(("progresso", (lido, total))))
+        except vozes_ia.VozIAError as e:
+            self.fila.put(("erro", f"Não consegui baixar o modelo da voz de IA:\n\n{e}"))
+            return False
+        self._diga("  modelo da voz de IA pronto", "ok")
+        return True
+
+    def _voz_atual(self) -> str:
+        """A voz do motor ativo — cada um tem o seu conjunto de nomes."""
+        return self.voz_ia.get() if self.engine.get() == falar.IA else self.voz.get()
+
+    def _trocar_motor(self) -> None:
+        """Redesenha a linha de voz e mostra o ritmo só quando é voz de IA."""
+        from . import vozes_ia
+
+        for filho in self.grupo_voz.winfo_children():
+            filho.destroy()
+
+        de_ia = self.engine.get() == falar.IA
+        if de_ia:
+            nomes, variavel = vozes_ia.vozes_disponiveis(), self.voz_ia
+            if self.voz_ia.get() not in nomes:
+                self.voz_ia.set(vozes_ia.VOZ_PADRAO)
+            baixado = vozes_ia.instalado()
+            self.lbl_motor.configure(
+                text="mais natural, ~4x tempo real" if baixado else
+                     f"baixa {vozes_ia.falta_baixar() / 1e6:.0f} MB no 1º uso")
+        else:
+            nomes, variavel = caminhos.vozes_instaladas(), self.voz
+            if self.voz.get() not in nomes and nomes:
+                self.voz.set(nomes[0])
+            self.lbl_motor.configure(text="rápido, já instalado")
+
+        for v in nomes:
+            ttk.Radiobutton(self.grupo_voz, text=v, value=v, variable=variavel,
+                            style="Segmento.Toolbutton",
+                            command=self._salvar_preferencia_voz).pack(side="left",
+                                                                       padx=1, pady=1)
+
+        # A linha de ritmo só existe para a voz de IA; o piper não a usa.
+        if de_ia:
+            self.linha_ritmo.pack(fill="x", padx=16, pady=(0, 10),
+                                  before=self._linha_opcoes)
+        else:
+            self.linha_ritmo.pack_forget()
+
+        self._salvar_preferencia_voz()
+
+    def _salvar_preferencia_voz(self) -> None:
+        """Guarda motor, voz e ritmo, para a próxima abertura já vir assim."""
+        self.cfg["engine"] = self.engine.get()
+        self.cfg["voz"] = self.voz.get()
+        self.cfg["voz_ia"] = self.voz_ia.get()
+        self.cfg["ritmo"] = self.ritmo.get()
+        caminhos.salvar_config(self.cfg)
 
     # ---- ações
     def _montar_acoes(self, margem: int) -> None:
@@ -621,6 +734,8 @@ class Janela:
                 messagebox.showerror("narrar", valor)
             elif tipo == "progresso":
                 self._mostrar_progresso(*valor)
+            elif tipo == "fatia":
+                self._mostrar_fatia(*valor)
             elif tipo == "atualizacao":
                 # destrava antes de perguntar: a caixa de diálogo é modal e
                 # segura esta fila até a pessoa responder
@@ -652,21 +767,31 @@ class Janela:
     def _narrar(self) -> None:
         if self.trabalhando:
             return
-        self._pedir(self._trabalho_narrar, self._selecionados(), self.voz.get(),
+        if self.engine.get() == falar.IA and not self._confirmar_modelo_ia():
+            return
+        self._pedir(self._trabalho_narrar, self._selecionados(), self._voz_atual(),
                     self.formato.get(), self.guardar_texto.get(),
-                    self.usar_pronuncia.get())
+                    self.usar_pronuncia.get(), self.engine.get(), self.ritmo.get())
 
     def _converter(self) -> None:
         self._pedir(self._trabalho_converter, self._selecionados())
 
     def _amostra(self) -> None:
-        self._rodar(self._trabalho_amostra, self.voz.get())
+        if self.engine.get() == falar.IA and not self._confirmar_modelo_ia():
+            return
+        self._rodar(self._trabalho_amostra, self._voz_atual(),
+                    self.engine.get(), self.ritmo.get())
 
     # ------------------------------------------------------------ os trabalhos
 
-    def _trabalho_narrar(self, alvos, voz, formato, guardar, pronunciar) -> None:
+    def _trabalho_narrar(self, alvos, voz, formato, guardar, pronunciar,
+                         engine=falar.PIPER, ritmo=prosodia.RITMO_PADRAO) -> None:
         cfg = caminhos.config()
         tabela = caminhos.pronuncia() if pronunciar else {}
+        if engine == falar.IA and not self._garantir_modelo_ia():
+            self._estado("pronto", SUCESSO)
+            self.fila.put(("fim", None))
+            return
         for arq in alvos:
             try:
                 self._diga(arq.name, "titulo")
@@ -680,16 +805,25 @@ class Janela:
                     self._diga(f"  texto  texto/{destino_txt.name}", "suave")
 
                 destino = caminhos.SAIDA / f"{arq.stem}.{formato}"
-                self._estado(f"gerando áudio com a voz '{voz}'… pode levar alguns segundos",
-                             ACENTO)
-                self._diga(f"  falando com a voz '{voz}'…", "suave")
-                r = falar.sintetizar(texto, destino, voz=voz,
-                                     qualidade_mp3=cfg["qualidade_mp3"], pronuncia=tabela)
+                como = (f"voz de IA '{voz}', ritmo {ritmo}" if engine == falar.IA
+                        else f"voz '{voz}'")
+                demora = ("pode levar alguns minutos" if engine == falar.IA
+                          else "pode levar alguns segundos")
+                self._estado(f"gerando áudio com {como}… {demora}", ACENTO)
+                self._diga(f"  falando com {como}…", "suave")
+                r = falar.sintetizar(
+                    texto, destino, voz=voz,
+                    qualidade_mp3=cfg["qualidade_mp3"], pronuncia=tabela,
+                    engine=engine, ritmo=ritmo,
+                    progresso=(lambda i, n: self.fila.put(("fatia", (i, n))))
+                    if engine == falar.IA else None)
                 if r.get("virou_wav"):
                     self._diga("  aviso  sem ffmpeg nesta máquina: gravei WAV em vez de MP3",
                                "aviso")
                 extra = (f", {r['trocas_de_pronuncia']} trocas de pronúncia"
                          if r["trocas_de_pronuncia"] else "")
+                if r.get("emendas_de_pontuacao"):
+                    extra += f", {r['emendas_de_pontuacao']} pontuações desemendadas"
                 real = r["arquivo"]
                 self._diga(f"  áudio  saida/{real.name}  "
                            f"({_mmss(r['segundos'])}, {r['kb']} KB{extra})", "ok")
@@ -712,12 +846,18 @@ class Janela:
         self._estado("pronto", SUCESSO)
         self.fila.put(("fim", None))
 
-    def _trabalho_amostra(self, voz) -> None:
+    def _trabalho_amostra(self, voz, engine=falar.PIPER,
+                          ritmo=prosodia.RITMO_PADRAO) -> None:
         try:
             formato = plataforma.formatos_de_audio()[0]
             destino = caminhos.SAIDA / "amostras" / f"voz-{voz}.{formato}"
             self._estado(f"gerando amostra da voz '{voz}'…", ACENTO)
-            r = falar.sintetizar(FRASE_AMOSTRA, destino, voz=voz)
+            if engine == falar.IA and not self._garantir_modelo_ia():
+                self._estado("pronto", SUCESSO)
+                self.fila.put(("fim", None))
+                return
+            r = falar.sintetizar(FRASE_AMOSTRA, destino, voz=voz,
+                                 engine=engine, ritmo=ritmo)
             real = r["arquivo"]
             self._diga(f"amostra da voz '{voz}'", "titulo")
             self._diga(f"  áudio  saida/amostras/{real.name}  ({r['segundos']:.0f}s)", "ok")
@@ -804,6 +944,7 @@ class Janela:
         return "\n".join(corpo)
 
     def _mostrar_progresso(self, lido: int, total: int) -> None:
+        self._barra_determinada()
         if total:
             self.barra_progresso.configure(value=lido * 100 / total)
             self._definir_status(
@@ -811,6 +952,25 @@ class Janela:
                 f"({_tamanho_legivel(lido)} de {_tamanho_legivel(total)})", ACENTO)
         else:
             self._definir_status(f"baixando… {_tamanho_legivel(lido)}", ACENTO)
+
+    def _barra_determinada(self) -> None:
+        """Passa a barra para o modo de porcentagem.
+
+        `_rodar` a deixa indeterminada, porque a síntese do piper não tem como
+        reportar. Quando há número — download ou fatia da voz de IA — o
+        vaivém precisa parar, senão o valor que mandamos é ignorado.
+        """
+        if str(self.barra_progresso.cget("mode")) != "determinate":
+            self.barra_progresso.stop()
+            self.barra_progresso.configure(mode="determinate", maximum=100)
+
+    def _mostrar_fatia(self, fatia: int, total: int) -> None:
+        """Onde a voz de IA está no texto. Um capítulo passa de 500 fatias e
+        leva minutos: sem isto a janela parece travada."""
+        self._barra_determinada()
+        self.barra_progresso.configure(value=fatia * 100 / total if total else 0)
+        self._definir_status(f"narrando… frase {fatia} de {total} "
+                             f"({fatia * 100 // total if total else 0}%)", ACENTO)
 
     def _trabalho_instalar(self, nov) -> None:
         try:

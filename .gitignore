@@ -6,3 +6,11 @@ dist/
 saida
 entrada
 texto
+
+# O modelo da voz de IA são 338 MB baixados no primeiro uso — não vai no repo
+# nem no pacote da release.
+vozes/kokoro/
+
+# Preferências da máquina de quem usa (motor, voz, ritmo). O pronuncia.json
+# continua versionado, porque é conteúdo do app.
+config/config.json

@@ -14,11 +14,16 @@ RAIZ = plataforma.pasta_do_app()
 ENTRADA = RAIZ / "entrada"   # PDFs, .md e .txt que você quer ouvir
 TEXTO = RAIZ / "texto"       # o texto limpo que saiu da extração
 SAIDA = RAIZ / "saida"       # os .mp3 prontos
-VOZES = RAIZ / "vozes"       # os modelos do Piper
+VOZES = RAIZ / "vozes"       # os modelos do Piper e, em kokoro/, o da voz de IA
 CONFIG = RAIZ / "config"
 
 PADRAO = {
-    "voz": "faber",
+    # O piper segue sendo o padrão: é o que já funciona, é rápido e não depende
+    # de baixar nada. A voz de IA entra quando a pessoa escolher.
+    "engine": "piper",
+    "voz": "faber",                  # voz do piper
+    "voz_ia": "alex",                # voz do kokoro; nomes não se misturam
+    "ritmo": "pausado",              # só a voz de IA usa
     "qualidade_mp3": 4,
     "formato": "mp3",
     "aplicar_pronuncia": True,

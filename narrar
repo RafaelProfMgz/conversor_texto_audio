@@ -23,7 +23,7 @@ from lib import ambiente
 # Python, o processo se reapresenta lá. Só volta daqui se não deu para trocar.
 _faltando = ambiente.preparar(Path(__file__).resolve())
 
-from lib import atualizacao, caminhos, extrair, falar, plataforma
+from lib import atualizacao, caminhos, extrair, falar, plataforma, prosodia
 
 FRASE_AMOSTRA = ("Esta é uma amostra da voz. O rato roeu a roupa do rei de Roma, "
                  "e a rainha, com raiva, resolveu remendar.")
@@ -53,6 +53,18 @@ def listar_entrada() -> list[Path]:
                   if p.is_file() and p.suffix.lower() in extrair.SUPORTADOS)
 
 
+def curto(caminho: Path) -> str:
+    """Caminho para mostrar: relativo à pasta do app quando dá, senão inteiro.
+
+    Com `-o` apontando para fora do projeto o `relative_to` levantava
+    ValueError e derrubava a narração depois de o áudio já estar gravado.
+    """
+    try:
+        return str(Path(caminho).relative_to(caminhos.RAIZ))
+    except ValueError:
+        return str(caminho)
+
+
 def mmss(segundos: float) -> str:
     return f"{int(segundos // 60)}:{int(segundos % 60):02d}"
 
@@ -65,16 +77,56 @@ def converter(origem: Path, saida: Path | None = None) -> Path:
     destino = saida or (caminhos.TEXTO / f"{origem.stem}.md")
     destino.parent.mkdir(parents=True, exist_ok=True)
     destino.write_text(texto + "\n", encoding="utf-8")
-    print(f"  texto  {destino.relative_to(caminhos.RAIZ)}  ({extrair.resumo(texto)})")
+    print(f"  texto  {curto(destino)}  ({extrair.resumo(texto)})")
     return destino
 
 
+def garantir_modelo_ia(perguntar: bool = True) -> bool:
+    """A voz de IA precisa de um modelo de 338 MB que não vem no pacote.
+
+    Devolve se pode seguir. Pergunta antes de gastar a banda de quem chamou.
+    """
+    from lib import vozes_ia
+
+    if vozes_ia.instalado():
+        return True
+
+    mb = vozes_ia.falta_baixar() / 1e6
+    print(f"\na voz de IA precisa baixar o modelo ({mb:.0f} MB), uma única vez.")
+    if perguntar:
+        if input("baixar agora? s/n: ").strip().lower() != "s":
+            print("  cancelado — a voz de IA não vai funcionar sem ele")
+            return False
+
+    largura = 34
+    def progresso(lido: int, total: int) -> None:
+        cheio = int(largura * lido / total) if total else 0
+        print(f"\r  [{'#' * cheio}{'.' * (largura - cheio)}] "
+              f"{lido / 1e6:5.0f}/{total / 1e6:.0f} MB", end="", flush=True)
+
+    try:
+        vozes_ia.baixar(progresso=progresso)
+    except vozes_ia.VozIAError as e:
+        print(f"\n  falhou: {e}")
+        return False
+    print("\n  modelo pronto")
+    return True
+
+
 def narrar(origem: Path, voz: str | None = None, saida: Path | None = None,
-           formato: str | None = None, guardar_texto: bool = True) -> dict:
+           formato: str | None = None, guardar_texto: bool = True,
+           engine: str | None = None, ritmo: str | None = None) -> dict:
     """Extrai, opcionalmente guarda o texto, e gera o áudio em saida/."""
     cfg = caminhos.config()
-    voz = voz or cfg["voz"]
+    engine = engine or cfg["engine"]
+    # Cada engine tem o seu conjunto de vozes: 'faber' não existe no kokoro e
+    # 'alex' não existe no piper, então o padrão vem da chave da engine ativa.
+    voz = voz or (cfg["voz_ia"] if engine == falar.IA else cfg["voz"])
+    ritmo = ritmo or cfg["ritmo"]
     formato = formato or cfg["formato"]
+
+    if engine == falar.IA and not garantir_modelo_ia():
+        raise falar.FalaError("modelo da voz de IA não disponível")
 
     print(f"\n{origem.name}")
     texto = extrair.de_arquivo(origem)
@@ -83,19 +135,35 @@ def narrar(origem: Path, voz: str | None = None, saida: Path | None = None,
     if guardar_texto:
         destino_txt = caminhos.TEXTO / f"{origem.stem}.md"
         destino_txt.write_text(texto + "\n", encoding="utf-8")
-        print(f"  texto  {destino_txt.relative_to(caminhos.RAIZ)}")
+        print(f"  texto  {curto(destino_txt)}")
 
     destino = saida or (caminhos.SAIDA / f"{origem.stem}.{formato}")
-    print(f"  falando com a voz '{voz}'…", flush=True)
+    como = f"voz de IA '{voz}', ritmo {ritmo}" if engine == falar.IA else f"voz '{voz}'"
+    print(f"  falando com {como}…", flush=True)
+
+    # A voz de IA leva minutos num capítulo: sem contador parece travada. O
+    # \r só faz sentido em terminal — redirecionado para arquivo, viraria uma
+    # linha gigante com todas as fatias emendadas.
+    mostrar_fatia = engine == falar.IA and sys.stdout.isatty()
+
+    def progresso(fatia: int, total: int) -> None:
+        print(f"\r  fatia  {fatia}/{total}", end="", flush=True)
+        if fatia == total:
+            print("\r" + " " * 24 + "\r", end="")
+
     r = falar.sintetizar(
         texto, destino, voz=voz,
         qualidade_mp3=cfg["qualidade_mp3"],
         pronuncia=caminhos.pronuncia() if cfg["aplicar_pronuncia"] else {},
+        engine=engine, ritmo=ritmo,
+        progresso=progresso if mostrar_fatia else None,
     )
     extra = f", {r['trocas_de_pronuncia']} trocas de pronúncia" if r["trocas_de_pronuncia"] else ""
+    if r.get("emendas_de_pontuacao"):
+        extra += f", {r['emendas_de_pontuacao']} pontuações desemendadas"
     if r.get("virou_wav"):
         print("  aviso  sem ffmpeg nesta máquina: gravei WAV em vez de MP3")
-    print(f"  áudio  {r['arquivo'].relative_to(caminhos.RAIZ)}  "
+    print(f"  áudio  {curto(r['arquivo'])}  "
           f"({mmss(r['segundos'])}, {r['kb']} KB{extra})")
     return r
 
@@ -105,7 +173,7 @@ def amostras(voz_unica: str | None = None) -> None:
     destino_dir = caminhos.SAIDA / "amostras"
     destino_dir.mkdir(parents=True, exist_ok=True)
     vozes = [voz_unica] if voz_unica else caminhos.vozes_instaladas()
-    print(f"\ngerando amostra de {len(vozes)} voz(es) em {destino_dir.relative_to(caminhos.RAIZ)}/")
+    print(f"\ngerando amostra de {len(vozes)} voz(es) em {curto(destino_dir)}/")
     formato = plataforma.formatos_de_audio()[0]
     for v in vozes:
         r = falar.sintetizar(FRASE_AMOSTRA, destino_dir / f"voz-{v}.{formato}", voz=v)
@@ -142,6 +210,27 @@ def configurar() -> None:
             print(f"  '{nova}' não está instalada — mantendo {cfg['voz']}")
         else:
             cfg["voz"] = nova
+    e = input(f"engine: piper ou ia (atual {cfg['engine']}, enter para manter): ").strip().lower()
+    if e in falar.ENGINES:
+        cfg["engine"] = e
+    elif e:
+        print(f"  '{e}' não existe — mantendo {cfg['engine']}")
+
+    from lib import vozes_ia
+    vi = input(f"voz de IA [{'/'.join(vozes_ia.vozes_disponiveis())}] "
+               f"(atual {cfg['voz_ia']}, enter para manter): ").strip().lower()
+    if vi in vozes_ia.VOZES:
+        cfg["voz_ia"] = vi
+    elif vi:
+        print(f"  '{vi}' não é voz de IA — mantendo {cfg['voz_ia']}")
+
+    ri = input(f"ritmo da voz de IA [{'/'.join(prosodia.RITMOS)}] "
+               f"(atual {cfg['ritmo']}, enter para manter): ").strip().lower()
+    if ri in prosodia.RITMOS:
+        cfg["ritmo"] = ri
+    elif ri:
+        print(f"  '{ri}' não existe — mantendo {cfg['ritmo']}")
+
     q = input(f"qualidade do mp3, 0 melhor a 9 pior (atual {cfg['qualidade_mp3']}, enter para manter): ").strip()
     if q.isdigit() and 0 <= int(q) <= 9:
         cfg["qualidade_mp3"] = int(q)
@@ -177,7 +266,7 @@ def menu() -> int:
     while True:
         print(f"""
 ┌─ narrar ───────────────────────────────────────────
-│  voz padrão: {cfg['voz']}   ·   entrada/: {len(listar_entrada())} arquivo(s)
+│  {'voz de IA: ' + cfg['voz_ia'] + ' (' + cfg['ritmo'] + ')' if cfg['engine'] == falar.IA else 'voz: ' + cfg['voz']}   ·   entrada/: {len(listar_entrada())} arquivo(s)
 ├────────────────────────────────────────────────────
 │  1  narrar um arquivo
 │  2  converter para texto, sem áudio
@@ -253,6 +342,12 @@ def main() -> int:
     p.add_argument("arquivo", nargs="?", help="arquivo a narrar (procura em entrada/ se o nome for solto)")
     p.add_argument("-o", "--saida", help="caminho do arquivo de saída")
     p.add_argument("-v", "--voz", help="voz a usar; veja --vozes")
+    p.add_argument("--ia", dest="engine", action="store_const", const=falar.IA,
+                   help="narrar com a voz de IA (kokoro) em vez do piper")
+    p.add_argument("--piper", dest="engine", action="store_const", const=falar.PIPER,
+                   help="narrar com o piper, ignorando a config")
+    p.add_argument("--ritmo", choices=list(prosodia.RITMOS),
+                   help="ritmo da voz de IA: ok corrido, pausado, calmo")
     p.add_argument("-f", "--formato", choices=plataforma.formatos_de_audio(),
                    help="formato do áudio")
     p.add_argument("--md", action="store_true", help="só converter para texto/, sem gerar áudio")
@@ -281,6 +376,12 @@ def main() -> int:
         cfg = caminhos.config()
         for v in caminhos.vozes_instaladas():
             print(f"{v}{'  (padrão)' if v == cfg['voz'] else ''}")
+        from lib import vozes_ia
+        estado = "baixado" if vozes_ia.instalado() else f"baixa {vozes_ia.falta_baixar()/1e6:.0f} MB no 1º uso"
+        print(f"\nvoz de IA — kokoro ({estado}), use com --ia:")
+        for v in vozes_ia.vozes_disponiveis():
+            print(f"{v}{'  (padrão)' if v == cfg['voz_ia'] else ''}")
+        print(f"\nritmos da voz de IA: {', '.join(prosodia.RITMOS)}  (padrão {cfg['ritmo']})")
         return 0
 
     if a.amostras:
@@ -294,7 +395,9 @@ def main() -> int:
         erros = 0
         for arq in arquivos:
             try:
-                converter(arq) if a.md else narrar(arq, voz=a.voz, formato=a.formato)
+                converter(arq) if a.md else narrar(
+                    arq, voz=a.voz, formato=a.formato,
+                    engine=a.engine, ritmo=a.ritmo)
             except (extrair.ExtracaoError, falar.FalaError) as e:
                 print(f"  erro em {arq.name}: {e}")
                 erros += 1
@@ -308,7 +411,7 @@ def main() -> int:
                 converter(arq, Path(a.saida) if a.saida else None)
             else:
                 narrar(arq, voz=a.voz, saida=Path(a.saida) if a.saida else None,
-                       formato=a.formato)
+                       formato=a.formato, engine=a.engine, ritmo=a.ritmo)
         except (extrair.ExtracaoError, falar.FalaError) as e:
             sys.exit(f"erro: {e}")
         return 0
@@ -317,9 +420,17 @@ def main() -> int:
         texto = extrair.de_texto(sys.stdin.read())
         destino = Path(a.saida) if a.saida else caminhos.SAIDA / "narracao.mp3"
         cfg = caminhos.config()
-        r = falar.sintetizar(texto, destino, voz=a.voz or cfg["voz"],
-                             qualidade_mp3=cfg["qualidade_mp3"],
-                             pronuncia=caminhos.pronuncia() if cfg["aplicar_pronuncia"] else {})
+        engine = a.engine or cfg["engine"]
+        # Num pipe não há quem responda à pergunta do download: se o modelo
+        # não está aqui, avisa e sai em vez de travar esperando resposta.
+        if engine == falar.IA and not garantir_modelo_ia(perguntar=False):
+            sys.exit("erro: não consegui preparar o modelo da voz de IA")
+        r = falar.sintetizar(
+            texto, destino,
+            voz=a.voz or (cfg["voz_ia"] if engine == falar.IA else cfg["voz"]),
+            qualidade_mp3=cfg["qualidade_mp3"],
+            pronuncia=caminhos.pronuncia() if cfg["aplicar_pronuncia"] else {},
+            engine=engine, ritmo=a.ritmo or cfg["ritmo"])
         print(f"{r['arquivo']}  ({mmss(r['segundos'])}, {r['kb']} KB, voz {r['voz']})")
         return 0
 

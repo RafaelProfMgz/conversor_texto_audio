@@ -15,8 +15,26 @@ from PyInstaller.utils.hooks import collect_data_files
 
 RAIZ = Path(SPECPATH)
 
-# O espeak-ng-data do Piper é obrigatório: é ele que converte texto em fonema.
+# O espeak-ng-data do Piper é obrigatório: é ele que converte texto em fonema,
+# tanto para a voz do piper quanto para a voz de IA.
 dados = collect_data_files("piper")
+
+# O kokoro_onnx guarda o vocabulário de fonemas num config.json ao lado do
+# código. Sendo dado e não módulo, o PyInstaller não o leva sozinho: sem esta
+# linha o executável só falha na hora de falar, com "No such file or directory:
+# _internal/kokoro_onnx/config.json".
+dados += collect_data_files("kokoro_onnx")
+
+# Só a biblioteca do espeak do `espeakng-loader`, 648 KB — o tokenizer do
+# kokoro confere se ela carrega antes de deixar o modelo abrir. Os 19 MB de
+# `espeak-ng-data` dele ficam de fora: a voz de IA usa os dados do piper.
+try:
+    import espeakng_loader
+    _lib_espeak = Path(espeakng_loader.get_library_path())
+    if _lib_espeak.exists():
+        dados.append((str(_lib_espeak), "espeakng_loader"))
+except ImportError:
+    pass
 
 # Uma voz vai embutida para o app funcionar assim que abre. As outras a pessoa
 # copia para a pasta vozes/ ao lado do executável.
@@ -37,8 +55,19 @@ ocultos = [
     "lib.plataforma",
     "lib.ambiente",
     "lib.atualizacao",
+    "lib.prosodia",
+    "lib.vozes_ia",      # idem: só é importado quando a voz de IA é escolhida
+    "kokoro_onnx",
     "pypdf",
 ]
+
+# O modelo do kokoro (338 MB) não vai aqui: é baixado no primeiro uso e fica em
+# vozes/kokoro/, ao lado do executável, para a release não triplicar de tamanho.
+#
+# O espeak do `espeakng-loader` também não: ele vem com o caminho dos dados
+# cravado da máquina de compilação e falha em `phontab`. A voz de IA fonetiza
+# com o espeak que o piper já traz, então esses 21 MB de dados seriam peso
+# morto — nenhum hook os inclui, e é para continuar assim.
 
 analise_cli = Analysis(
     ["narrar"],
