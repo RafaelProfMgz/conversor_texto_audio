@@ -16,6 +16,22 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Conferir VERSION contra a tag
+        # O app se compara com a última release pelo VERSION que vai embutido
+        # no binário. Se o arquivo ficar atrasado em relação à tag, o build
+        # publicado se identifica com a versão antiga, vê a release nova e
+        # tenta atualizar para sempre. Melhor falhar aqui do que publicar isso.
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          tag="${GITHUB_REF#refs/tags/v}"
+          arquivo="$(tr -d '[:space:]' < VERSION)"
+          if [ "$tag" != "$arquivo" ]; then
+            echo "::error::a tag é v$tag mas o arquivo VERSION diz $arquivo."
+            echo "Faça o commit do bump do VERSION antes de criar a tag."
+            exit 1
+          fi
+          echo "VERSION $arquivo confere com a tag v$tag"
+
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
