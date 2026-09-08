@@ -66,6 +66,27 @@ narrar --ui                      # abre a janela
 echo "lembrar de entregar amanhã" | narrar -o nota.mp3
 ```
 
+## Onde salvar
+
+Antes de gerar qualquer coisa, o app pergunta onde gravar — na janela abre o seletor de
+arquivo (ou de pasta, quando há vários selecionados), no terminal ele mostra o caminho
+sugerido e o enter aceita.
+
+Se já existir arquivo com aquele nome, aparecem três saídas:
+
+| escolha | o que faz |
+|---|---|
+| **sobrescrever** | grava por cima |
+| **salvar com índice** | vira `capitulo 1.mp3`, depois `capitulo 2.mp3`, e assim vai |
+| **cancelar** | não grava nada |
+
+Com vários arquivos de uma vez, a resposta pode valer para todos os próximos — um lote de
+oito capítulos não vira dezesseis perguntas. Sem terminal (num pipe ou redirecionamento)
+não há quem responda, então o app **indexa** e avisa: é a saída que não apaga arquivo.
+
+Vale para o áudio e para o `.md` do texto. Passar `-o` já é dizer onde salvar, então nesse
+caso ele não pergunta o caminho.
+
 ## As pastas
 
 | Pasta | Responsabilidade |
@@ -86,7 +107,7 @@ Cada módulo sem saber do outro além do necessário:
 
 | Arquivo | O que faz | O que ele **não** sabe |
 |---|---|---|
-| `lib/caminhos.py` | onde as coisas moram, lê e grava a config | nada de PDF nem de áudio |
+| `lib/caminhos.py` | onde as coisas moram, config, nome livre | nada de PDF nem de áudio |
 | `lib/extrair.py` | arquivo → texto limpo | nada de Piper nem de voz |
 | `lib/prosodia.py` | conserta pontuação, corta em frases com pausa | nada de voz nem de arquivo |
 | `lib/falar.py` | escolhe o motor e grava `.mp3`/`.wav` | de onde o texto veio |

@@ -51,6 +51,18 @@ MONO_PREFERIDAS = ("JetBrains Mono", "Fira Code", "Cascadia Mono", "SF Mono",
                    "Ubuntu Mono", "DejaVu Sans Mono", "Consolas", "Menlo")
 
 
+def _mostrar(caminho: Path) -> str:
+    """Caminho curto para o log: relativo ao app quando está dentro dele.
+
+    Desde que dá para escolher onde salvar, o destino pode estar em qualquer
+    lugar do disco — mostrar só o nome esconderia onde o arquivo foi parar.
+    """
+    try:
+        return str(caminho.relative_to(caminhos.RAIZ))
+    except ValueError:
+        return str(caminho)
+
+
 def _tamanho_legivel(bytes_: int) -> str:
     if bytes_ < 1024:
         return f"{bytes_} B"
@@ -468,6 +480,156 @@ class Janela:
         self._linha_opcoes = opcoes
         self._trocar_motor()            # desenha voz e ritmo do motor ativo
 
+    # ------------------------------------------------------- onde salvar
+
+    def _perguntar_colisao(self, destino: Path, restantes: int) -> tuple[str, bool]:
+        """Sobrescrever, indexar ou cancelar. Devolve (escolha, vale_para_todos).
+
+        Caixa própria porque o messagebox só dá dois ou três botões fixos, e
+        aqui são três ações mais a opção de repetir a resposta nos próximos.
+        """
+        janela = tk.Toplevel(self.raiz)
+        janela.title("narrar")
+        janela.configure(bg=CARTAO)
+        janela.resizable(False, False)
+        janela.transient(self.raiz)
+
+        escolha = {"acao": "c", "todos": False}
+
+        tk.Label(janela, text="Esse arquivo já existe", bg=CARTAO, fg=TINTA,
+                 font=self.f_botao).pack(anchor="w", padx=20, pady=(18, 4))
+        tk.Label(janela, text=destino.name, bg=CARTAO, fg=SUAVE, font=self.f_corpo,
+                 wraplength=440, justify="left").pack(anchor="w", padx=20)
+        tk.Label(janela, text=f"Com índice ele vira:  {caminhos.com_indice(destino).name}",
+                 bg=CARTAO, fg=SUAVE, font=self.f_peq,
+                 wraplength=440, justify="left").pack(anchor="w", padx=20, pady=(8, 0))
+
+        para_todos = tk.BooleanVar(value=False)
+        if restantes > 0:
+            ttk.Checkbutton(janela,
+                            text=f"Fazer o mesmo com os próximos {restantes}",
+                            variable=para_todos,
+                            style="Cartao.TCheckbutton").pack(anchor="w", padx=20,
+                                                              pady=(12, 0))
+
+        def responder(acao: str) -> None:
+            escolha["acao"] = acao
+            escolha["todos"] = para_todos.get()
+            janela.destroy()
+
+        linha = tk.Frame(janela, bg=CARTAO)
+        linha.pack(fill="x", padx=20, pady=(16, 18))
+        ttk.Button(linha, text="Cancelar", style="Miudo.TButton",
+                   command=lambda: responder("c")).pack(side="left")
+        ttk.Button(linha, text="Sobrescrever", style="Miudo.TButton",
+                   command=lambda: responder("s")).pack(side="right")
+        ttk.Button(linha, text="Salvar com índice", style="Miudo.TButton",
+                   command=lambda: responder("i")).pack(side="right", padx=(0, 8))
+
+        janela.bind("<Escape>", lambda _: responder("c"))
+        janela.update_idletasks()
+        x = self.raiz.winfo_rootx() + (self.raiz.winfo_width() - janela.winfo_width()) // 2
+        y = self.raiz.winfo_rooty() + 140
+        janela.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+        janela.grab_set()
+        self.raiz.wait_window(janela)
+        return escolha["acao"], escolha["todos"]
+
+    def _definir_saida(self, sugerido: Path, memoria: dict,
+                       restantes: int = 0) -> Path | None:
+        """Resolve a colisão de um destino. None quando é para cancelar."""
+        if not sugerido.exists():
+            return sugerido
+        acao = memoria.get("politica")
+        if acao is None:
+            acao, todos = self._perguntar_colisao(sugerido, restantes)
+            if todos:
+                memoria["politica"] = acao
+        if acao == "c":
+            return None
+        if acao == "s":
+            return sugerido
+        return caminhos.com_indice(sugerido)
+
+    def _escolher_onde_salvar(self, alvos: list, formato: str) -> list | None:
+        """Pergunta onde gravar e devolve [(arquivo, áudio, texto)] já resolvido.
+
+        Roda na thread da janela: caixa de diálogo aberta de dentro da thread
+        de trabalho travaria o Tk. Por isso todo destino é decidido aqui,
+        antes de a síntese começar — e não no meio dela.
+        """
+        caminhos.SAIDA.mkdir(parents=True, exist_ok=True)
+
+        if len(alvos) == 1:
+            escolhido = filedialog.asksaveasfilename(
+                parent=self.raiz, title="Salvar o áudio como",
+                initialdir=str(caminhos.SAIDA),
+                initialfile=f"{alvos[0].stem}.{formato}",
+                defaultextension=f".{formato}",
+                confirmoverwrite=False)     # a pergunta de colisão é a nossa
+            if not escolhido:
+                return None
+            destinos = [Path(escolhido)]
+        else:
+            pasta = filedialog.askdirectory(
+                parent=self.raiz, initialdir=str(caminhos.SAIDA),
+                title=f"Onde salvar os {len(alvos)} áudios")
+            if not pasta:
+                return None
+            destinos = [Path(pasta) / f"{a.stem}.{formato}" for a in alvos]
+
+        memoria: dict = {}
+        plano = []
+        for i, (arq, destino) in enumerate(zip(alvos, destinos)):
+            restantes = len(alvos) - i - 1
+            audio = self._definir_saida(destino, memoria, restantes)
+            if audio is None:
+                if memoria.get("politica") == "c":
+                    return None             # cancelou para todos
+                continue                    # cancelou só este
+            texto = None
+            if self.guardar_texto.get():
+                texto = self._definir_saida(caminhos.TEXTO / f"{arq.stem}.md",
+                                            memoria, restantes)
+                if texto is None:
+                    if memoria.get("politica") == "c":
+                        return None
+                    continue
+            plano.append((arq, audio, texto))
+        return plano or None
+
+    def _escolher_onde_salvar_texto(self, alvos: list) -> list | None:
+        """Onde gravar os .md do "Converter". Mesmo fluxo do áudio."""
+        caminhos.TEXTO.mkdir(parents=True, exist_ok=True)
+
+        if len(alvos) == 1:
+            escolhido = filedialog.asksaveasfilename(
+                parent=self.raiz, title="Salvar o texto como",
+                initialdir=str(caminhos.TEXTO),
+                initialfile=f"{alvos[0].stem}.md",
+                defaultextension=".md", confirmoverwrite=False)
+            if not escolhido:
+                return None
+            destinos = [Path(escolhido)]
+        else:
+            pasta = filedialog.askdirectory(
+                parent=self.raiz, initialdir=str(caminhos.TEXTO),
+                title=f"Onde salvar os {len(alvos)} textos")
+            if not pasta:
+                return None
+            destinos = [Path(pasta) / f"{a.stem}.md" for a in alvos]
+
+        memoria: dict = {}
+        plano = []
+        for i, (arq, destino) in enumerate(zip(alvos, destinos)):
+            final = self._definir_saida(destino, memoria, len(alvos) - i - 1)
+            if final is None:
+                if memoria.get("politica") == "c":
+                    return None
+                continue
+            plano.append((arq, final))
+        return plano or None
+
     def _confirmar_modelo_ia(self) -> bool:
         """Pergunta sobre o download de 338 MB. Roda na thread da janela.
 
@@ -767,14 +929,29 @@ class Janela:
     def _narrar(self) -> None:
         if self.trabalhando:
             return
+        alvos = self._selecionados()
+        if not alvos:
+            messagebox.showinfo("narrar", "Escolha ao menos um arquivo na lista.")
+            return
         if self.engine.get() == falar.IA and not self._confirmar_modelo_ia():
             return
-        self._pedir(self._trabalho_narrar, self._selecionados(), self._voz_atual(),
-                    self.formato.get(), self.guardar_texto.get(),
+        plano = self._escolher_onde_salvar(alvos, self.formato.get())
+        if not plano:
+            return
+        self._rodar(self._trabalho_narrar, plano, self._voz_atual(),
                     self.usar_pronuncia.get(), self.engine.get(), self.ritmo.get())
 
     def _converter(self) -> None:
-        self._pedir(self._trabalho_converter, self._selecionados())
+        if self.trabalhando:
+            return
+        alvos = self._selecionados()
+        if not alvos:
+            messagebox.showinfo("narrar", "Escolha ao menos um arquivo na lista.")
+            return
+        plano = self._escolher_onde_salvar_texto(alvos)
+        if not plano:
+            return
+        self._rodar(self._trabalho_converter, plano)
 
     def _amostra(self) -> None:
         if self.engine.get() == falar.IA and not self._confirmar_modelo_ia():
@@ -784,27 +961,31 @@ class Janela:
 
     # ------------------------------------------------------------ os trabalhos
 
-    def _trabalho_narrar(self, alvos, voz, formato, guardar, pronunciar,
+    def _trabalho_narrar(self, plano, voz, pronunciar,
                          engine=falar.PIPER, ritmo=prosodia.RITMO_PADRAO) -> None:
+        """Narra o que `_escolher_onde_salvar` já resolveu.
+
+        Recebe os destinos decididos, não os calcula: perguntar onde salvar
+        exige caixa de diálogo, e caixa de diálogo só na thread da janela.
+        """
         cfg = caminhos.config()
         tabela = caminhos.pronuncia() if pronunciar else {}
         if engine == falar.IA and not self._garantir_modelo_ia():
             self._estado("pronto", SUCESSO)
             self.fila.put(("fim", None))
             return
-        for arq in alvos:
+        for arq, destino, destino_txt in plano:
             try:
                 self._diga(arq.name, "titulo")
                 self._estado(f"lendo {arq.name}…", ACENTO)
                 texto = extrair.de_arquivo(arq)
                 self._diga(f"  lido   {extrair.resumo(texto)}", "suave")
 
-                if guardar:
-                    destino_txt = caminhos.TEXTO / f"{arq.stem}.md"
+                if destino_txt is not None:
+                    destino_txt.parent.mkdir(parents=True, exist_ok=True)
                     destino_txt.write_text(texto + "\n", encoding="utf-8")
-                    self._diga(f"  texto  texto/{destino_txt.name}", "suave")
+                    self._diga(f"  texto  {_mostrar(destino_txt)}", "suave")
 
-                destino = caminhos.SAIDA / f"{arq.stem}.{formato}"
                 como = (f"voz de IA '{voz}', ritmo {ritmo}" if engine == falar.IA
                         else f"voz '{voz}'")
                 demora = ("pode levar alguns minutos" if engine == falar.IA
@@ -825,7 +1006,7 @@ class Janela:
                 if r.get("emendas_de_pontuacao"):
                     extra += f", {r['emendas_de_pontuacao']} pontuações desemendadas"
                 real = r["arquivo"]
-                self._diga(f"  áudio  saida/{real.name}  "
+                self._diga(f"  áudio  {_mostrar(real)}  "
                            f"({_mmss(r['segundos'])}, {r['kb']} KB{extra})", "ok")
                 self.fila.put(("audio", real))
             except (extrair.ExtracaoError, falar.FalaError) as e:
@@ -833,14 +1014,14 @@ class Janela:
         self._estado("pronto", SUCESSO)
         self.fila.put(("fim", None))
 
-    def _trabalho_converter(self, alvos) -> None:
-        for arq in alvos:
+    def _trabalho_converter(self, plano) -> None:
+        for arq, destino in plano:
             try:
                 texto = extrair.de_arquivo(arq)
-                destino = caminhos.TEXTO / f"{arq.stem}.md"
+                destino.parent.mkdir(parents=True, exist_ok=True)
                 destino.write_text(texto + "\n", encoding="utf-8")
                 self._diga(arq.name, "titulo")
-                self._diga(f"  texto  texto/{destino.name}  ({extrair.resumo(texto)})", "ok")
+                self._diga(f"  texto  {_mostrar(destino)}  ({extrair.resumo(texto)})", "ok")
             except extrair.ExtracaoError as e:
                 self._diga(f"  erro em {arq.name}: {e}", "erro")
         self._estado("pronto", SUCESSO)

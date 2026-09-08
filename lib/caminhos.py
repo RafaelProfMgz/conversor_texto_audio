@@ -105,6 +105,27 @@ def modelo_da_voz(voz: str) -> Path | None:
     return None
 
 
+# Quantos nomes tentar antes de desistir. Chegar aqui significa milhares de
+# arquivos com o mesmo nome — é bug, não uso normal.
+LIMITE_DE_INDICE = 9999
+
+
+def com_indice(destino: Path) -> Path:
+    """O primeiro nome livre na sequência: `voz.mp3`, `voz 1.mp3`, `voz 2.mp3`.
+
+    O índice entra antes da extensão, não depois, para o arquivo continuar
+    tocando com dois cliques. Devolve o próprio caminho quando ele está livre.
+    """
+    destino = Path(destino)
+    if not destino.exists():
+        return destino
+    for n in range(1, LIMITE_DE_INDICE + 1):
+        candidato = destino.with_name(f"{destino.stem} {n}{destino.suffix}")
+        if not candidato.exists():
+            return candidato
+    raise OSError(f"não achei nome livre para {destino.name}")
+
+
 def garantir_pastas() -> None:
     for p in (ENTRADA, TEXTO, SAIDA, VOZES, CONFIG):
         p.mkdir(exist_ok=True)

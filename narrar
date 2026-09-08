@@ -71,14 +71,106 @@ def mmss(segundos: float) -> str:
 
 # ------------------------------------------------------------------- ações
 
-def converter(origem: Path, saida: Path | None = None) -> Path:
-    """Extrai o texto e grava em texto/, sem gerar áudio."""
+def converter(origem: Path, saida: Path | None = None,
+              memoria: dict | None = None) -> Path | None:
+    """Extrai o texto e grava em texto/, sem gerar áudio.
+
+    Devolve None quando a pessoa cancela na pergunta de onde salvar.
+    """
+    memoria = {} if memoria is None else memoria
+    sugerido = saida or (caminhos.TEXTO / f"{origem.stem}.md")
+    destino = definir_saida(sugerido, perguntar_caminho=saida is None,
+                            memoria=memoria)
+    if destino is None:
+        print("  cancelado")
+        return None
+
     texto = extrair.de_arquivo(origem)
-    destino = saida or (caminhos.TEXTO / f"{origem.stem}.md")
     destino.parent.mkdir(parents=True, exist_ok=True)
     destino.write_text(texto + "\n", encoding="utf-8")
     print(f"  texto  {curto(destino)}  ({extrair.resumo(texto)})")
     return destino
+
+
+# A escolha de sobrescrever ou indexar vale para a rodada inteira quando a
+# pessoa pede "para todos" — um --tudo de oito capítulos não pode virar
+# dezesseis perguntas.
+CANCELADO = object()
+
+
+def perguntar_onde_salvar(sugerido: Path) -> Path | None:
+    """Pergunta o caminho de saída. Enter aceita o sugerido, vazio não cancela.
+
+    Devolve None se a pessoa desistir.
+    """
+    print(f"\nonde salvar? (enter = {curto(sugerido)})")
+    try:
+        resposta = input("  caminho, ou 'c' para cancelar: ").strip()
+    except EOFError:
+        return sugerido
+    if resposta.lower() == "c":
+        return None
+    if not resposta:
+        return sugerido
+
+    escolhido = Path(resposta).expanduser()
+    # Caminho de pasta: mantém o nome do arquivo sugerido lá dentro.
+    if escolhido.is_dir() or resposta.endswith("/"):
+        escolhido = escolhido / sugerido.name
+    elif not escolhido.suffix:
+        escolhido = escolhido.with_suffix(sugerido.suffix)
+    return escolhido
+
+
+def resolver_colisao(destino: Path, memoria: dict) -> Path | None:
+    """Se o arquivo já existe, pergunta o que fazer. Devolve o caminho final.
+
+    Três saídas, como pedido: sobrescrever, cancelar ou pôr índice no fim do
+    nome. `memoria` guarda a resposta quando ela vale para todos os próximos.
+    """
+    if not destino.exists():
+        return destino
+
+    politica = memoria.get("politica")
+    if politica is None:
+        print(f"\n  já existe: {curto(destino)}")
+        print(f"  s = sobrescrever   i = índice ({caminhos.com_indice(destino).name})"
+              f"   c = cancelar")
+        print("  maiúscula (S/I) aplica a todos os próximos")
+        try:
+            r = input("  o que faço? ").strip()
+        except EOFError:
+            r = "i"
+        if r in ("S", "I"):
+            memoria["politica"] = r.lower()
+        politica = r.lower() or "i"
+
+    if politica == "c":
+        return None
+    if politica == "s":
+        return destino
+    return caminhos.com_indice(destino)
+
+
+def definir_saida(sugerido: Path, perguntar_caminho: bool, memoria: dict) -> Path | None:
+    """Onde gravar, já resolvida a colisão. None quando a pessoa cancela.
+
+    Sem terminal — pipe, redirecionamento — não há quem responda: aí o nome
+    ganha índice em vez de sobrescrever, que é a saída que não perde arquivo.
+    """
+    if not sys.stdin.isatty():
+        if sugerido.exists():
+            novo = caminhos.com_indice(sugerido)
+            print(f"  aviso  {sugerido.name} já existe; gravando {novo.name}")
+            return novo
+        return sugerido
+
+    if perguntar_caminho:
+        escolhido = perguntar_onde_salvar(sugerido)
+        if escolhido is None:
+            return None
+        sugerido = escolhido
+    return resolver_colisao(sugerido, memoria)
 
 
 def garantir_modelo_ia(perguntar: bool = True) -> bool:
@@ -115,9 +207,15 @@ def garantir_modelo_ia(perguntar: bool = True) -> bool:
 
 def narrar(origem: Path, voz: str | None = None, saida: Path | None = None,
            formato: str | None = None, guardar_texto: bool = True,
-           engine: str | None = None, ritmo: str | None = None) -> dict:
-    """Extrai, opcionalmente guarda o texto, e gera o áudio em saida/."""
+           engine: str | None = None, ritmo: str | None = None,
+           memoria: dict | None = None) -> dict | None:
+    """Extrai, opcionalmente guarda o texto, e gera o áudio em saida/.
+
+    Devolve None quando a pessoa cancela na pergunta de onde salvar.
+    `memoria` carrega a política de colisão entre arquivos de uma mesma rodada.
+    """
     cfg = caminhos.config()
+    memoria = {} if memoria is None else memoria
     engine = engine or cfg["engine"]
     # Cada engine tem o seu conjunto de vozes: 'faber' não existe no kokoro e
     # 'alex' não existe no piper, então o padrão vem da chave da engine ativa.
@@ -129,15 +227,27 @@ def narrar(origem: Path, voz: str | None = None, saida: Path | None = None,
         raise falar.FalaError("modelo da voz de IA não disponível")
 
     print(f"\n{origem.name}")
+
+    # Onde salvar vem antes de qualquer trabalho: perguntar depois de gerar
+    # trinta minutos de áudio seria perguntar tarde.
+    destino = saida or (caminhos.SAIDA / f"{origem.stem}.{formato}")
+    destino = definir_saida(destino, perguntar_caminho=saida is None, memoria=memoria)
+    if destino is None:
+        print("  cancelado")
+        return None
+
     texto = extrair.de_arquivo(origem)
     print(f"  lido   {extrair.resumo(texto)}")
 
     if guardar_texto:
-        destino_txt = caminhos.TEXTO / f"{origem.stem}.md"
+        destino_txt = definir_saida(caminhos.TEXTO / f"{origem.stem}.md",
+                                    perguntar_caminho=False, memoria=memoria)
+        if destino_txt is None:
+            print("  cancelado")
+            return None
         destino_txt.write_text(texto + "\n", encoding="utf-8")
         print(f"  texto  {curto(destino_txt)}")
 
-    destino = saida or (caminhos.SAIDA / f"{origem.stem}.{formato}")
     como = f"voz de IA '{voz}', ritmo {ritmo}" if engine == falar.IA else f"voz '{voz}'"
     print(f"  falando com {como}…", flush=True)
 
@@ -305,9 +415,11 @@ def menu() -> int:
             print(f"\nvai narrar {len(arquivos)} arquivo(s) com a voz '{cfg['voz']}'")
             if input("confirma? s/n: ").strip().lower() != "s":
                 continue
+            memoria: dict = {}
             for a in arquivos:
                 try:
-                    narrar(a)
+                    if narrar(a, memoria=memoria) is None and memoria.get("politica") == "c":
+                        break               # "cancelar para todos" encerra a rodada
                 except (extrair.ExtracaoError, falar.FalaError) as e:
                     print(f"  erro em {a.name}: {e}")
         elif op == "4":
@@ -392,16 +504,27 @@ def main() -> int:
         arquivos = listar_entrada()
         if not arquivos:
             sys.exit(f"nada em {caminhos.ENTRADA}/")
-        erros = 0
+        erros = pulados = 0
+        memoria: dict = {}
         for arq in arquivos:
             try:
-                converter(arq) if a.md else narrar(
-                    arq, voz=a.voz, formato=a.formato,
-                    engine=a.engine, ritmo=a.ritmo)
+                if a.md:
+                    if converter(arq, memoria=memoria) is None and \
+                            memoria.get("politica") == "c":
+                        break
+                elif narrar(arq, voz=a.voz, formato=a.formato, engine=a.engine,
+                            ritmo=a.ritmo, memoria=memoria) is None:
+                    pulados += 1
+                    if memoria.get("politica") == "c":
+                        break
             except (extrair.ExtracaoError, falar.FalaError) as e:
                 print(f"  erro em {arq.name}: {e}")
                 erros += 1
-        print(f"\n{len(arquivos) - erros}/{len(arquivos)} concluído(s)")
+        feitos = len(arquivos) - erros - pulados
+        recado = f"\n{feitos}/{len(arquivos)} concluído(s)"
+        if pulados:
+            recado += f", {pulados} cancelado(s)"
+        print(recado)
         return 1 if erros else 0
 
     if a.arquivo:
