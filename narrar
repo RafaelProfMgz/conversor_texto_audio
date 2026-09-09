@@ -39,18 +39,24 @@ def achar(nome: str) -> Path:
     candidato = caminhos.ENTRADA / nome
     if candidato.exists():
         return candidato
-    achados = list(caminhos.ENTRADA.glob(f"*{nome}*"))
+    achados = [p for p in caminhos.ENTRADA.rglob(f"*{nome}*") if p.is_file()]
     if len(achados) == 1:
         return achados[0]
     if len(achados) > 1:
         sys.exit("mais de um arquivo casa com esse nome:\n  " +
-                 "\n  ".join(a.name for a in achados))
+                 "\n  ".join(str(a.relative_to(caminhos.ENTRADA)) for a in achados))
     sys.exit(f"não achei '{nome}' — nem como caminho, nem em {caminhos.ENTRADA}/")
 
 
 def listar_entrada() -> list[Path]:
-    return sorted(p for p in caminhos.ENTRADA.iterdir()
-                  if p.is_file() and p.suffix.lower() in extrair.SUPORTADOS)
+    """Tudo o que dá para narrar em entrada/, subpastas incluídas.
+
+    A janela deixa separar por pasta; se aqui a busca fosse só na raiz, o que
+    foi organizado ficaria invisível para o `--tudo` e para o menu.
+    """
+    return sorted((p for p in caminhos.ENTRADA.rglob("*")
+                   if p.is_file() and p.suffix.lower() in extrair.SUPORTADOS),
+                  key=lambda p: str(p.relative_to(caminhos.ENTRADA)).lower())
 
 
 def curto(caminho: Path) -> str:
@@ -364,7 +370,8 @@ def escolher_arquivo() -> Path | None:
         return None
     print()
     for i, a in enumerate(arquivos, 1):
-        print(f"  {i}  {a.name}  ({a.stat().st_size // 1024} KB)")
+        rotulo = a.relative_to(caminhos.ENTRADA)
+        print(f"  {i}  {rotulo}  ({a.stat().st_size // 1024} KB)")
     escolha = input("\nnúmero do arquivo (enter para voltar): ").strip()
     if not escolha.isdigit() or not 1 <= int(escolha) <= len(arquivos):
         return None

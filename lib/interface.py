@@ -13,12 +13,24 @@ import shutil
 import threading
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, font as tkfont, messagebox, ttk
+from tkinter import filedialog, font as tkfont, messagebox, simpledialog, ttk
 
 from . import ambiente, atualizacao, caminhos, extrair, falar, plataforma, prosodia
 
 FRASE_AMOSTRA = ("Esta é uma amostra da voz. O rato roeu a roupa do rei de Roma, "
                  "e a rainha, com raiva, resolveu remendar.")
+
+# A entrada vira uma grade de cartões paginada: com centenas de capítulos, uma
+# lista única é impossível de percorrer. Três colunas cabem na largura mínima da
+# janela sem o nome do arquivo virar reticências; nove por página é o que a
+# grade mostra com pouca rolagem na altura que sobra para ela.
+COLUNAS = 3
+ITENS_POR_PAGINA = 9
+
+# O nome ocupa sempre estas duas linhas, caiba ou não: cartão de altura fixa é o
+# que mantém a fileira inteira à vista em vez de meio cartão cortado embaixo.
+LINHAS_DO_NOME = 2
+LARGURA_DO_NOME = 210      # em pixels, o quanto o nome pode ocupar por linha
 
 # ------------------------------------------------------------------- paleta
 
@@ -137,17 +149,27 @@ class Janela:
         self.fila: queue.Queue = queue.Queue()
         self.trabalhando = False
         self.ultimo_audio: Path | None = None
+
+        # A visão da entrada: onde estamos, o que está à vista e o que está
+        # marcado. A seleção guarda caminhos absolutos, não índices, para
+        # sobreviver a trocar de pasta, buscar e virar de página.
+        self.pasta_atual = Path(".")            # relativa a caminhos.ENTRADA
+        self.pastas: list[Path] = []
         self.arquivos: list[Path] = []
+        self.itens: list[tuple[str, Path]] = []
+        self.selecionados: set[Path] = set()
+        self.pagina = 0
+        self._tarefa_busca: str | None = None
 
         self.raiz = tk.Tk()
         self.raiz.title("narrar — texto em áudio")
         self.raiz.configure(bg=FUNDO)
-        self.raiz.minsize(740, 620)
+        self.raiz.minsize(860, 660)
 
         self._fontes()
         self._estilos()
         self._montar()
-        self._centralizar(880, 860)
+        self._centralizar(1040, 1000)
         self._listar()
         self._saudacao()
         self.raiz.after(120, self._drenar_fila)
@@ -170,6 +192,8 @@ class Janela:
         self.f_peq = (ui, 9)
         self.f_log = (mono, 9)
         self.f_log_forte = (mono, 9, "bold")
+        # Mede texto em pixels para saber onde cortar o nome do arquivo.
+        self._medidor = tkfont.Font(root=self.raiz, font=self.f_corpo)
 
     def _estilo_botao(self, nome: str, *, fundo: str, tinta: str, hover: str,
                       press: str, borda: str | None = None,
@@ -237,19 +261,6 @@ class Janela:
         e.configure("Fina.Horizontal.TProgressbar", troughcolor=TRILHO,
                     background=ACENTO, lightcolor=ACENTO, darkcolor=ACENTO,
                     bordercolor=TRILHO, borderwidth=0, thickness=4)
-
-        # Lista de arquivos: sem moldura, que o cartão em volta já dá o contorno.
-        e.configure("Lista.Treeview", background=CARTAO, fieldbackground=CARTAO,
-                    foreground=TINTA, font=self.f_corpo, rowheight=32,
-                    borderwidth=0, relief="flat")
-        e.map("Lista.Treeview",
-              background=[("selected", ACENTO_FRACO)],
-              foreground=[("selected", TINTA)])
-        e.configure("Lista.Treeview.Heading", background=CARTAO, foreground=SUAVE,
-                    font=self.f_peq, relief="flat", borderwidth=0, padding=(10, 6))
-        e.map("Lista.Treeview.Heading",
-              background=[("active", CARTAO)], foreground=[("active", SUAVE)])
-        e.layout("Lista.Treeview", [("Lista.Treeview.treearea", {"sticky": "nswe"})])
 
         # Barra de rolagem só com o polegar, sem as setas das pontas.
         e.layout("Fina.Vertical.TScrollbar",
@@ -369,6 +380,7 @@ class Janela:
         # ---- arquivos (empacotado por último: fica com o espaço que sobrar)
         cartao_arq = self._cartao(self.raiz, fill="both", expand=True,
                                   padx=margem, pady=(0, 14))
+
         topo_arq = tk.Frame(cartao_arq, bg=CARTAO)
         topo_arq.pack(fill="x", padx=16, pady=(14, 10))
         self._rotulo_secao(topo_arq, "ARQUIVOS EM ENTRADA/").pack(side="left")
@@ -379,26 +391,84 @@ class Janela:
                    command=self._listar).pack(side="right")
         ttk.Button(topo_arq, text="+  Adicionar", style="Miudo.TButton",
                    command=self._adicionar).pack(side="right", padx=(0, 8))
+        ttk.Button(topo_arq, text="+  Nova pasta", style="Miudo.TButton",
+                   command=self._criar_pasta).pack(side="right", padx=(0, 8))
 
+        # ---- migalhas de pão e busca
+        barra = tk.Frame(cartao_arq, bg=CARTAO)
+        barra.pack(fill="x", padx=16, pady=(0, 10))
+        self.trilha = tk.Frame(barra, bg=CARTAO)
+        self.trilha.pack(side="left")
+
+        caixa_busca = tk.Frame(barra, bg=CARTAO, highlightbackground=BORDA,
+                               highlightcolor=BORDA, highlightthickness=1, bd=0)
+        caixa_busca.pack(side="right")
+        tk.Label(caixa_busca, text="buscar", bg=CARTAO, fg=SUAVE,
+                 font=self.f_peq).pack(side="left", padx=(10, 0))
+        self.busca = tk.StringVar()
+        tk.Entry(caixa_busca, textvariable=self.busca, width=24, font=self.f_corpo,
+                 bg=CARTAO, fg=TINTA, relief="flat", bd=0, highlightthickness=0,
+                 insertbackground=TINTA).pack(side="left", padx=(8, 10), pady=7)
+        self.busca.trace_add("write", lambda *_: self._busca_mudou())
+
+        # ---- o que fazer com o que está marcado, e a paginação
+        # Tudo numa linha só: cada linha de cabeçalho aqui é altura que sai da
+        # grade de cartões, que é o que a pessoa realmente precisa ver.
+        acoes_arq = tk.Frame(cartao_arq, bg=CARTAO)
+        acoes_arq.pack(side="bottom", fill="x", padx=16, pady=(8, 14))
+        self.bt_mover = ttk.Button(acoes_arq, text="Mover…",
+                                   style="Miudo.TButton", state="disabled",
+                                   command=self._mover_selecionados)
+        self.bt_mover.pack(side="left")
+        self.bt_apagar = ttk.Button(acoes_arq, text="Apagar origem",
+                                    style="Miudo.TButton", state="disabled",
+                                    command=self._apagar_selecionados)
+        self.bt_apagar.pack(side="left", padx=(6, 0))
+        self.bt_limpar = ttk.Button(acoes_arq, text="Limpar",
+                                    style="Miudo.TButton", state="disabled",
+                                    command=self._limpar_selecao)
+        self.bt_limpar.pack(side="left", padx=(6, 0))
+        self.lbl_selecao = tk.Label(acoes_arq, text="nada marcado", bg=CARTAO,
+                                    fg=SUAVE, font=self.f_peq)
+        self.lbl_selecao.pack(side="left", padx=(10, 0))
+
+        self.bt_proxima = ttk.Button(acoes_arq, text="›", style="Miudo.TButton",
+                                     width=2,
+                                     command=lambda: self._virar_pagina(1))
+        self.bt_proxima.pack(side="right")
+        self.lbl_pagina = tk.Label(acoes_arq, text="", bg=CARTAO, fg=SUAVE,
+                                   font=self.f_peq)
+        self.lbl_pagina.pack(side="right", padx=6)
+        self.bt_anterior = ttk.Button(acoes_arq, text="‹", style="Miudo.TButton",
+                                      width=2,
+                                      command=lambda: self._virar_pagina(-1))
+        self.bt_anterior.pack(side="right")
+        ttk.Button(acoes_arq, text="Marcar a página", style="Miudo.TButton",
+                   command=self._marcar_pagina).pack(side="right", padx=(0, 12))
+
+        # ---- a grade de cartões
         moldura = tk.Frame(cartao_arq, bg=CARTAO)
-        moldura.pack(fill="both", expand=True, padx=16, pady=(0, 16))
-        self.lista = ttk.Treeview(moldura, style="Lista.Treeview",
-                                  columns=("arquivo", "tipo", "tamanho"),
-                                  show="headings", selectmode="extended", height=6)
-        self.lista.heading("arquivo", text="Arquivo", anchor="w")
-        self.lista.heading("tipo", text="Tipo", anchor="w")
-        self.lista.heading("tamanho", text="Tamanho", anchor="e")
-        self.lista.column("arquivo", anchor="w", stretch=True, minwidth=220)
-        self.lista.column("tipo", anchor="w", width=70, stretch=False)
-        self.lista.column("tamanho", anchor="e", width=90, stretch=False)
+        moldura.pack(fill="both", expand=True, padx=16, pady=(0, 0))
+        # Altura pedida baixa de propósito: a grade rola por dentro, então é ela
+        # que cede espaço quando a janela encolhe — nada aqui fica cortado.
+        self.tela = tk.Canvas(moldura, bg=CARTAO, highlightthickness=0, bd=0,
+                              height=176)
         rolagem = ttk.Scrollbar(moldura, orient="vertical",
                                 style="Fina.Vertical.TScrollbar",
-                                command=self.lista.yview)
-        self.lista.configure(yscrollcommand=rolagem.set)
-        self.lista.pack(side="left", fill="both", expand=True)
+                                command=self.tela.yview)
+        self.tela.configure(yscrollcommand=rolagem.set)
+        self.tela.pack(side="left", fill="both", expand=True)
         rolagem.pack(side="right", fill="y", padx=(4, 0))
-        self.lista.bind("<<TreeviewSelect>>", lambda _e: self._mostrar_selecao())
-        self.lista.bind("<Double-1>", lambda _e: self._narrar())
+        self.grade = tk.Frame(self.tela, bg=CARTAO)
+        self._janela_grade = self.tela.create_window((0, 0), window=self.grade,
+                                                     anchor="nw")
+        self.grade.bind("<Configure>",
+                        lambda _e: self.tela.configure(scrollregion=self.tela.bbox("all")))
+        # A grade acompanha a largura do canvas: sem isto ela fica do tamanho do
+        # conteúdo e as colunas não se distribuem.
+        self.tela.bind("<Configure>",
+                       lambda e: self.tela.itemconfigure(self._janela_grade, width=e.width))
+        self._ligar_roda(self.tela)
 
     # ---- opções
     def _montar_opcoes(self, margem: int) -> None:
@@ -745,7 +815,7 @@ class Janela:
         self._rotulo_secao(cartao_log, "ATIVIDADE").pack(anchor="w", padx=16, pady=(14, 8))
         moldura_log = tk.Frame(cartao_log, bg=CARTAO)
         moldura_log.pack(fill="both", expand=True, padx=16, pady=(0, 16))
-        self.log = tk.Text(moldura_log, height=6, wrap="word", state="disabled",
+        self.log = tk.Text(moldura_log, height=4, wrap="word", state="disabled",
                            font=self.f_log, background=CARTAO, foreground="#4A5163",
                            relief="flat", borderwidth=0, highlightthickness=0,
                            padx=2, pady=2, spacing1=1, spacing3=2, cursor="arrow")
@@ -783,56 +853,547 @@ class Janela:
         self.status.configure(text=texto)
         self.ponto.configure(fg=cor)
 
+    # ----------------------------------------------------- a visão da entrada
+
+    def _aqui(self) -> Path:
+        """A pasta que está aberta, em caminho absoluto."""
+        return caminhos.ENTRADA / self.pasta_atual
+
+    def _termo(self) -> str:
+        return self.busca.get().strip().lower()
+
+    def _busca_mudou(self) -> None:
+        """Relista depois de uma pausa: buscar a cada tecla varreria o disco."""
+        if self._tarefa_busca is not None:
+            self.raiz.after_cancel(self._tarefa_busca)
+        self._tarefa_busca = self.raiz.after(180, self._aplicar_busca)
+
+    def _aplicar_busca(self) -> None:
+        self._tarefa_busca = None
+        self.pagina = 0
+        self._listar()
+
+    def _de_entrada(self, pasta: Path) -> list[Path]:
+        return sorted((p for p in pasta.iterdir()
+                       if p.is_file() and p.suffix.lower() in extrair.SUPORTADOS),
+                      key=lambda p: p.name.lower())
+
     def _listar(self) -> None:
-        self.arquivos = sorted(
-            p for p in caminhos.ENTRADA.iterdir()
-            if p.is_file() and p.suffix.lower() in extrair.SUPORTADOS
-        )
-        self.lista.delete(*self.lista.get_children())
-        for i, a in enumerate(self.arquivos):
-            self.lista.insert("", "end", iid=str(i), values=(
-                a.name,
-                a.suffix.lstrip(".").upper(),
-                _tamanho_legivel(a.stat().st_size),
-            ))
-        self.lbl_contagem.configure(
-            text=f"{len(self.arquivos)} arquivo(s)" if self.arquivos else "vazia")
-        if not self.arquivos:
-            self._escrever("entrada/ está vazia — use “+ Adicionar” ou copie um "
-                           f".pdf, .md ou .txt para {caminhos.ENTRADA}", "suave")
+        """Recarrega o que está à vista: a pasta aberta ou o que a busca achou.
+
+        Com busca, a varredura é de toda a entrada — quem digita um nome quer o
+        arquivo, não importa em que pasta ele foi guardado.
+        """
+        termo = self._termo()
+        if termo:
+            self.pastas = []
+            self.arquivos = sorted(
+                (p for p in caminhos.ENTRADA.rglob("*")
+                 if p.is_file() and p.suffix.lower() in extrair.SUPORTADOS
+                 and termo in p.name.lower()),
+                key=lambda p: str(p.relative_to(caminhos.ENTRADA)).lower())
+        elif self._aqui().is_dir():
+            self.pastas = sorted((p for p in self._aqui().iterdir() if p.is_dir()),
+                                 key=lambda p: p.name.lower())
+            self.arquivos = self._de_entrada(self._aqui())
+        else:
+            self.pasta_atual = Path(".")    # a pasta aberta sumiu por fora do app
+            self.pastas = sorted((p for p in caminhos.ENTRADA.iterdir() if p.is_dir()),
+                                 key=lambda p: p.name.lower())
+            self.arquivos = self._de_entrada(caminhos.ENTRADA)
+
+        self.selecionados = {p for p in self.selecionados if p.is_file()}
+        self.itens = ([("pasta", p) for p in self.pastas]
+                      + [("arquivo", p) for p in self.arquivos])
+        self.pagina = max(0, min(self.pagina, self._total_paginas() - 1))
+
+        partes = []
+        if self.pastas:
+            partes.append(f"{len(self.pastas)} pasta(s)")
+        partes.append(f"{len(self.arquivos)} arquivo(s)" if self.arquivos
+                      else "nenhum arquivo")
+        self.lbl_contagem.configure(text=" · ".join(partes))
+
+        self._desenhar_trilha()
+        self._desenhar_cartoes()
+        self._mostrar_selecao()
+
+    def _total_paginas(self) -> int:
+        return max(1, -(-len(self.itens) // ITENS_POR_PAGINA))
+
+    def _pagina_atual(self) -> list[tuple[str, Path]]:
+        inicio = self.pagina * ITENS_POR_PAGINA
+        return self.itens[inicio:inicio + ITENS_POR_PAGINA]
+
+    def _virar_pagina(self, passo: int) -> None:
+        nova = self.pagina + passo
+        if 0 <= nova < self._total_paginas():
+            self.pagina = nova
+            self._desenhar_cartoes()
+            self.tela.yview_moveto(0)
+
+    def _entrar(self, rel: Path) -> None:
+        """Abre uma pasta da entrada. `rel` é relativo a caminhos.ENTRADA."""
+        self.pasta_atual = rel
+        self.pagina = 0
+        if self._termo():
+            self.busca.set("")              # o trace da busca relista
+            return
+        self._listar()
+        self.tela.yview_moveto(0)
+
+    def _desenhar_trilha(self) -> None:
+        """As migalhas de pão: entrada › pasta › subpasta, clicáveis."""
+        for filho in self.trilha.winfo_children():
+            filho.destroy()
+
+        if self._termo():
+            tk.Label(self.trilha, text=f"resultados para “{self.busca.get().strip()}” "
+                                       "em toda a entrada/",
+                     bg=CARTAO, fg=SUAVE, font=self.f_peq).pack(side="left")
+            return
+
+        caminho = Path(".")
+        degraus = [("entrada", caminho)]
+        for parte in self.pasta_atual.parts:
+            caminho = caminho / parte
+            degraus.append((parte, caminho))
+        for i, (rotulo, destino) in enumerate(degraus):
+            if i:
+                tk.Label(self.trilha, text="›", bg=CARTAO, fg=SUAVE,
+                         font=self.f_peq).pack(side="left", padx=5)
+            ultimo = i == len(degraus) - 1
+            lbl = tk.Label(self.trilha, text=rotulo, bg=CARTAO,
+                           fg=TINTA if ultimo else ACENTO,
+                           font=self.f_secao if ultimo else self.f_peq,
+                           cursor="" if ultimo else "hand2")
+            lbl.pack(side="left")
+            if not ultimo:
+                lbl.bind("<Button-1>", lambda _e, d=destino: self._entrar(d))
+
+    # ------------------------------------------------------------- os cartões
+
+    def _ligar_roda(self, widget) -> None:
+        """Roda do mouse rolando a grade, inclusive sobre os cartões.
+
+        Sem isto o Tk entrega a roda ao widget sob o ponteiro, e passar o mouse
+        por cima de um cartão trava a rolagem.
+        """
+        widget.bind("<MouseWheel>", self._rolar)
+        widget.bind("<Button-4>", self._rolar)
+        widget.bind("<Button-5>", self._rolar)
+
+    def _rolar(self, evento) -> None:
+        numero = getattr(evento, "num", 0)
+        if numero in (4, 5):
+            passo = -2 if numero == 4 else 2
+        else:
+            passo = -2 if getattr(evento, "delta", 0) > 0 else 2
+        self.tela.yview_scroll(passo, "units")
+
+    def _ligar_cartao(self, widget, clique) -> None:
+        """Faz o cartão inteiro reagir: o clique cai no filho, não no pai.
+
+        A caixa de seleção fica de fora — ela já trata o próprio clique, e
+        ligá-la aqui marcaria e desmarcaria na mesma batida.
+        """
+        if isinstance(widget, ttk.Checkbutton):
+            self._ligar_roda(widget)
+            return
+        widget.bind("<Button-1>", clique)
+        self._ligar_roda(widget)
+        for filho in widget.winfo_children():
+            self._ligar_cartao(filho, clique)
+
+    def _ligar_menu(self, widget, menu) -> None:
+        """Botão direito no cartão inteiro, filhos incluídos."""
+        widget.bind("<Button-3>", menu)
+        for filho in widget.winfo_children():
+            self._ligar_menu(filho, menu)
+
+    def _desenhar_cartoes(self) -> None:
+        for filho in self.grade.winfo_children():
+            filho.destroy()
+        for c in range(COLUNAS):
+            self.grade.grid_columnconfigure(c, weight=1, uniform="cartoes")
+
+        pagina = self._pagina_atual()
+        if not pagina:
+            tk.Label(self.grade, text=self._texto_de_vazio(), bg=CARTAO, fg=SUAVE,
+                     font=self.f_corpo, justify="left").grid(
+                         row=0, column=0, columnspan=COLUNAS, sticky="w",
+                         padx=2, pady=24)
+        for i, (tipo, caminho) in enumerate(pagina):
+            cartao = (self._cartao_de_pasta(caminho) if tipo == "pasta"
+                      else self._cartao_de_arquivo(caminho))
+            cartao.grid(row=i // COLUNAS, column=i % COLUNAS, sticky="nsew",
+                        padx=(0, 8), pady=(0, 6))
+
+        # A região de rolagem tem de ser refeita aqui: o <Configure> da grade
+        # avisa quando ela muda de tamanho, e trocar de página pode manter o
+        # mesmo tamanho com conteúdo diferente.
+        self.grade.update_idletasks()
+        self.tela.configure(scrollregion=self.tela.bbox("all"))
+
+        total = self._total_paginas()
+        self.lbl_pagina.configure(
+            text=f"página {self.pagina + 1} de {total} · {len(self.itens)} item(ns)")
+        self.bt_anterior.configure(state="normal" if self.pagina else "disabled")
+        self.bt_proxima.configure(
+            state="normal" if self.pagina + 1 < total else "disabled")
+
+    def _texto_de_vazio(self) -> str:
+        if self._termo():
+            return "Nenhum arquivo com esse nome."
+        if self.pasta_atual == Path("."):
+            return ("entrada/ está vazia — use “+ Adicionar” ou copie um "
+                    ".pdf, .md ou .txt para cá.")
+        return "Esta pasta está vazia."
+
+    def _encurtar(self, texto: str, linhas: int = LINHAS_DO_NOME) -> str:
+        """Corta o nome que não cabe nas linhas reservadas do cartão.
+
+        Todo cartão tem a mesma altura para a fileira não estourar a grade; sem
+        cortar, o nome comprido só desapareceria embaixo, sem aviso. A medida é
+        aproximada de propósito — a quebra de linha desperdiça um pedaço da
+        última, e o fator abaixo é a margem para isso.
+        """
+        cabe = LARGURA_DO_NOME * linhas * 0.9
+        if self._medidor.measure(texto) <= cabe:
+            return texto
+        while texto and self._medidor.measure(texto + "…") > cabe:
+            texto = texto[:-1]
+        return texto.rstrip() + "…"
+
+    def _corpo_do_cartao(self, c: tk.Frame, fundo: str, nome: str, legenda: str,
+                         etiqueta: dict) -> tk.Frame:
+        """O miolo comum aos dois cartões: etiqueta, nome e legenda.
+
+        Devolve a coluna do texto para quem quiser pôr algo antes dela — a
+        caixa de seleção do arquivo entra à esquerda, a pasta não tem.
+        """
+        linha = tk.Frame(c, bg=fundo)
+        linha.pack(fill="x", padx=12, pady=(7, 9))
+        tk.Label(linha, **etiqueta).pack(side="right", anchor="n")
+        texto = tk.Frame(linha, bg=fundo)
+        texto.pack(side="left", fill="x", expand=True)
+        tk.Label(texto, text=self._encurtar(nome), bg=fundo, fg=TINTA,
+                 font=self.f_corpo, wraplength=LARGURA_DO_NOME,
+                 height=LINHAS_DO_NOME, justify="left", anchor="nw").pack(fill="x")
+        tk.Label(texto, text=legenda, bg=fundo, fg=SUAVE, font=self.f_peq,
+                 anchor="w").pack(fill="x")
+        return texto
+
+    def _cartao_de_pasta(self, caminho: Path) -> tk.Frame:
+        dentro = sum(1 for p in caminho.rglob("*")
+                     if p.is_file() and p.suffix.lower() in extrair.SUPORTADOS)
+        c = tk.Frame(self.grade, bg=ACENTO_FRACO, highlightbackground="#D7DCFF",
+                     highlightcolor="#D7DCFF", highlightthickness=1, bd=0,
+                     cursor="hand2")
+        self._corpo_do_cartao(c, ACENTO_FRACO, caminho.name,
+                              f"{dentro} arquivo(s) · abrir",
+                              {"text": "PASTA", "bg": ACENTO_FRACO, "fg": ACENTO,
+                               "font": self.f_secao})
+
+        rel = caminho.relative_to(caminhos.ENTRADA)
+        self._ligar_cartao(c, lambda _e, d=rel: self._entrar(d))
+        self._ligar_menu(c, lambda e, p=caminho: self._menu_da_pasta(e, p))
+        return c
+
+    def _cartao_de_arquivo(self, caminho: Path) -> tk.Frame:
+        marcado = caminho in self.selecionados
+        c = tk.Frame(self.grade, bg=CARTAO,
+                     highlightbackground=ACENTO if marcado else BORDA,
+                     highlightcolor=ACENTO if marcado else BORDA,
+                     highlightthickness=1, bd=0, cursor="hand2")
+
+        legenda = _tamanho_legivel(caminho.stat().st_size)
+        pasta = caminho.parent.relative_to(caminhos.ENTRADA)
+        if pasta != self.pasta_atual:       # veio da busca: diga de onde
+            legenda += f" · {pasta}" if str(pasta) != "." else " · entrada/"
+        texto = self._corpo_do_cartao(
+            c, CARTAO, caminho.name, legenda,
+            {"text": caminho.suffix.lstrip(".").upper(), "bg": TRILHO,
+             "fg": SUAVE, "font": self.f_peq, "padx": 6})
+
+        var = tk.BooleanVar(value=marcado)
+        caixa = ttk.Checkbutton(texto.master, variable=var,
+                                style="Cartao.TCheckbutton",
+                                command=lambda: self._marcar(caminho, var.get(), c))
+        caixa.pack(side="left", anchor="n", before=texto)
+        caixa.var = var                     # o Tk só guarda referência fraca
+        texto.pack_configure(padx=(8, 6))
+
+        def clicar(_e, p=caminho, v=var, cartao=c):
+            v.set(not v.get())
+            self._marcar(p, v.get(), cartao)
+
+        self._ligar_cartao(c, clicar)
+        return c
+
+    # ------------------------------------------------------------- a seleção
+
+    def _marcar(self, caminho: Path, marcado: bool, cartao: tk.Frame) -> None:
+        if marcado:
+            self.selecionados.add(caminho)
+        else:
+            self.selecionados.discard(caminho)
+        cor = ACENTO if marcado else BORDA
+        cartao.configure(highlightbackground=cor, highlightcolor=cor)
+        self._mostrar_selecao()
+
+    def _marcar_pagina(self) -> None:
+        """Marca os arquivos da página; se já estão todos, desmarca."""
+        na_pagina = [c for tipo, c in self._pagina_atual() if tipo == "arquivo"]
+        if not na_pagina:
+            return
+        if all(c in self.selecionados for c in na_pagina):
+            self.selecionados.difference_update(na_pagina)
+        else:
+            self.selecionados.update(na_pagina)
+        self._desenhar_cartoes()
+        self._mostrar_selecao()
+
+    def _limpar_selecao(self) -> None:
+        self.selecionados.clear()
+        self._desenhar_cartoes()
+        self._mostrar_selecao()
+
+    def _mostrar_selecao(self) -> None:
+        sel = self._selecionados()
+        estado = "normal" if sel else "disabled"
+        for b in (self.bt_mover, self.bt_apagar, self.bt_limpar):
+            b.configure(state=estado)
+        if not sel:
+            self.lbl_selecao.configure(text="nada marcado")
+            self._definir_status("pronto")
+            return
+        total = sum(a.stat().st_size for a in sel)
+        texto = f"{len(sel)} marcado(s) · {_tamanho_legivel(total)}"
+        self.lbl_selecao.configure(text=texto)
+        self._definir_status(texto, ACENTO)
+
+    def _selecionados(self) -> list[Path]:
+        """O que está marcado, em qualquer pasta — a marca sobrevive à navegação."""
+        return sorted((p for p in self.selecionados if p.is_file()),
+                      key=lambda p: str(p).lower())
 
     def _saudacao(self) -> None:
         """Primeira linha do registro, para o painel não abrir vazio."""
-        if not self.arquivos:
-            return                          # _listar já explicou a pasta vazia
-        self._escrever("Escolha um ou mais arquivos na lista e clique em Narrar. "
-                       "Dá para marcar vários de uma vez.", "suave")
-
-    def _mostrar_selecao(self) -> None:
-        sel = self.lista.selection()
-        if not sel:
-            self._definir_status("pronto")
+        if not self.itens:
+            self._escrever("entrada/ está vazia — use “+ Adicionar” ou copie um "
+                           f".pdf, .md ou .txt para {caminhos.ENTRADA}", "suave")
             return
-        total = sum(self.arquivos[int(i)].stat().st_size for i in sel)
-        self._definir_status(
-            f"{len(sel)} selecionado(s) · {_tamanho_legivel(total)}", ACENTO)
+        self._escrever("Marque um ou mais cartões e clique em Narrar. A marca "
+                       "acompanha você ao trocar de pasta, buscar ou virar de "
+                       "página.", "suave")
 
-    def _selecionados(self) -> list[Path]:
-        return [self.arquivos[int(i)] for i in self.lista.selection()]
+    # --------------------------------------------------- organizar a entrada
 
     def _adicionar(self) -> None:
         escolhidos = filedialog.askopenfilenames(
             title="Escolha os arquivos",
             filetypes=[("PDF, Markdown e texto", "*.pdf *.md *.txt *.markdown"),
                        ("Todos", "*.*")])
+        onde = self._aqui()
+        onde.mkdir(parents=True, exist_ok=True)
         for c in escolhidos:
             origem = Path(c)
-            destino = caminhos.ENTRADA / origem.name
+            destino = onde / origem.name
             if destino.exists():
-                self._escrever(f"já existe em entrada/: {origem.name}", "aviso")
+                self._escrever(f"já existe em {_mostrar(onde)}/: {origem.name}", "aviso")
                 continue
             shutil.copy2(origem, destino)
-            self._escrever(f"copiado para entrada/: {origem.name}", "ok")
+            self._escrever(f"copiado para {_mostrar(onde)}/: {origem.name}", "ok")
+        self._listar()
+
+    def _criar_pasta(self) -> None:
+        """Cria uma subpasta dentro da que está aberta."""
+        nome = simpledialog.askstring(
+            "narrar", f"Nome da nova pasta dentro de {_mostrar(self._aqui())}/:",
+            parent=self.raiz)
+        if not nome:
+            return
+        nome = nome.strip().strip("/\\")
+        if not nome or nome in (".", "..") or "/" in nome or "\\" in nome:
+            messagebox.showwarning("narrar", "Esse nome de pasta não serve.")
+            return
+        destino = self._aqui() / nome
+        if destino.exists():
+            messagebox.showwarning("narrar", f"Já existe “{nome}” aqui.")
+            return
+        destino.mkdir(parents=True)
+        self._escrever(f"pasta criada: {_mostrar(destino)}/", "ok")
+        self._listar()
+
+    def _pastas_da_entrada(self) -> list[Path]:
+        """A entrada e todas as suas subpastas, para escolher destino."""
+        return [caminhos.ENTRADA] + sorted(
+            (p for p in caminhos.ENTRADA.rglob("*") if p.is_dir()),
+            key=lambda p: str(p).lower())
+
+    def _escolher_pasta(self, quantos: int) -> Path | None:
+        """Lista as pastas da entrada e devolve a escolhida. None é cancelar."""
+        pastas = self._pastas_da_entrada()
+        janela = tk.Toplevel(self.raiz)
+        janela.title("narrar")
+        janela.configure(bg=CARTAO)
+        janela.transient(self.raiz)
+
+        tk.Label(janela, text=f"Mover {quantos} arquivo(s) para qual pasta?",
+                 bg=CARTAO, fg=TINTA, font=self.f_botao).pack(anchor="w", padx=20,
+                                                              pady=(18, 10))
+        moldura = tk.Frame(janela, bg=CARTAO)
+        moldura.pack(fill="both", expand=True, padx=20)
+        lista = tk.Listbox(moldura, height=min(12, max(4, len(pastas))), width=48,
+                           font=self.f_corpo, bg=CARTAO, fg=TINTA, relief="flat",
+                           highlightthickness=1, highlightbackground=BORDA,
+                           selectbackground=ACENTO_FRACO, selectforeground=TINTA,
+                           activestyle="none", bd=0)
+        rol = ttk.Scrollbar(moldura, orient="vertical",
+                            style="Fina.Vertical.TScrollbar", command=lista.yview)
+        lista.configure(yscrollcommand=rol.set)
+        lista.pack(side="left", fill="both", expand=True)
+        rol.pack(side="right", fill="y", padx=(4, 0))
+        for p in pastas:
+            rotulo = ("entrada/  (raiz)" if p == caminhos.ENTRADA
+                      else str(p.relative_to(caminhos.ENTRADA)))
+            lista.insert("end", rotulo)
+        lista.selection_set(0)
+        lista.focus_set()
+
+        escolha: dict[str, Path | None] = {"pasta": None}
+
+        def confirmar(_e=None) -> None:
+            sel = lista.curselection()
+            if sel:
+                escolha["pasta"] = pastas[sel[0]]
+            janela.destroy()
+
+        lista.bind("<Double-Button-1>", confirmar)
+        lista.bind("<Return>", confirmar)
+        linha = tk.Frame(janela, bg=CARTAO)
+        linha.pack(fill="x", padx=20, pady=(14, 18))
+        ttk.Button(linha, text="Cancelar", style="Miudo.TButton",
+                   command=janela.destroy).pack(side="left")
+        ttk.Button(linha, text="Mover", style="Miudo.TButton",
+                   command=confirmar).pack(side="right")
+
+        janela.bind("<Escape>", lambda _: janela.destroy())
+        janela.update_idletasks()
+        x = self.raiz.winfo_rootx() + (self.raiz.winfo_width() - janela.winfo_width()) // 2
+        y = self.raiz.winfo_rooty() + 120
+        janela.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+        janela.grab_set()
+        self.raiz.wait_window(janela)
+        return escolha["pasta"]
+
+    def _mover_selecionados(self) -> None:
+        alvos = self._selecionados()
+        if not alvos:
+            return
+        destino = self._escolher_pasta(len(alvos))
+        if destino is None:
+            return
+        movidos = 0
+        for arq in alvos:
+            if arq.parent == destino:
+                continue
+            alvo = destino / arq.name
+            if alvo.exists():
+                self._escrever(f"já existe em {_mostrar(destino)}/: {arq.name}", "aviso")
+                continue
+            try:
+                shutil.move(str(arq), str(alvo))
+            except OSError as e:
+                self._escrever(f"não consegui mover {arq.name}: {e}", "erro")
+                continue
+            self.selecionados.discard(arq)
+            self.selecionados.add(alvo)
+            movidos += 1
+        if movidos:
+            self._escrever(f"{movidos} arquivo(s) movido(s) para "
+                           f"{_mostrar(destino)}/", "ok")
+        self._listar()
+
+    def _apagar_selecionados(self) -> None:
+        alvos = self._selecionados()
+        if not alvos:
+            return
+        nomes = "\n".join(f"  {_mostrar(a)}" for a in alvos[:8])
+        if len(alvos) > 8:
+            nomes += f"\n  … e mais {len(alvos) - 8}"
+        if not messagebox.askyesno(
+                "narrar",
+                f"Apagar {len(alvos)} arquivo(s) de origem do disco?\n"
+                f"Isso não pode ser desfeito — o áudio já gerado em saida/ fica.\n\n{nomes}"):
+            return
+        apagados = 0
+        for arq in alvos:
+            try:
+                arq.unlink()
+            except OSError as e:
+                self._escrever(f"não consegui apagar {arq.name}: {e}", "erro")
+                continue
+            self.selecionados.discard(arq)
+            apagados += 1
+        if apagados:
+            self._escrever(f"{apagados} arquivo(s) de origem apagado(s)", "aviso")
+        self._listar()
+
+    def _menu_da_pasta(self, evento, caminho: Path) -> None:
+        """Botão direito na pasta: abrir, renomear ou apagar."""
+        menu = tk.Menu(self.raiz, tearoff=0, bg=CARTAO, fg=TINTA,
+                       activebackground=ACENTO_FRACO, activeforeground=TINTA,
+                       font=self.f_corpo, bd=0)
+        rel = caminho.relative_to(caminhos.ENTRADA)
+        menu.add_command(label="Abrir", command=lambda: self._entrar(rel))
+        menu.add_command(label="Renomear…", command=lambda: self._renomear_pasta(caminho))
+        menu.add_command(label="Apagar pasta…", command=lambda: self._apagar_pasta(caminho))
+        menu.tk_popup(evento.x_root, evento.y_root)
+        menu.grab_release()
+
+    def _renomear_pasta(self, caminho: Path) -> None:
+        nome = simpledialog.askstring("narrar", "Novo nome da pasta:",
+                                      initialvalue=caminho.name, parent=self.raiz)
+        if not nome:
+            return
+        nome = nome.strip().strip("/\\")
+        if not nome or nome in (".", "..") or "/" in nome or "\\" in nome:
+            messagebox.showwarning("narrar", "Esse nome de pasta não serve.")
+            return
+        destino = caminho.with_name(nome)
+        if destino == caminho:
+            return
+        if destino.exists():
+            messagebox.showwarning("narrar", f"Já existe “{nome}” aqui.")
+            return
+        try:
+            caminho.rename(destino)
+        except OSError as e:
+            messagebox.showerror("narrar", f"Não consegui renomear:\n\n{e}")
+            return
+        # A marca aponta para o caminho antigo: refaz nos arquivos que mudaram.
+        self.selecionados = {destino / p.relative_to(caminho)
+                             if caminho in p.parents else p
+                             for p in self.selecionados}
+        self._escrever(f"pasta renomeada: {_mostrar(destino)}/", "ok")
+        self._listar()
+
+    def _apagar_pasta(self, caminho: Path) -> None:
+        dentro = sum(1 for p in caminho.rglob("*") if p.is_file())
+        recado = (f"Apagar a pasta “{caminho.name}” e os {dentro} arquivo(s) "
+                  "dentro dela?" if dentro else
+                  f"Apagar a pasta vazia “{caminho.name}”?")
+        if not messagebox.askyesno("narrar", f"{recado}\nIsso não pode ser desfeito."):
+            return
+        try:
+            shutil.rmtree(caminho)
+        except OSError as e:
+            messagebox.showerror("narrar", f"Não consegui apagar a pasta:\n\n{e}")
+            return
+        self.selecionados = {p for p in self.selecionados if caminho not in p.parents}
+        self._escrever(f"pasta apagada: {_mostrar(caminho)}/", "aviso")
         self._listar()
 
     def _abrir(self, pasta: Path) -> None:
@@ -919,19 +1480,12 @@ class Janela:
     def _estado(self, texto: str, cor: str = SUAVE) -> None:
         self.fila.put(("status", (texto, cor)))
 
-    def _pedir(self, alvo, *args) -> None:
-        """Exige seleção antes de disparar o trabalho."""
-        if not self._selecionados():
-            messagebox.showinfo("narrar", "Escolha ao menos um arquivo na lista.")
-            return
-        self._rodar(alvo, *args)
-
     def _narrar(self) -> None:
         if self.trabalhando:
             return
         alvos = self._selecionados()
         if not alvos:
-            messagebox.showinfo("narrar", "Escolha ao menos um arquivo na lista.")
+            messagebox.showinfo("narrar", "Marque ao menos um arquivo nos cartões.")
             return
         if self.engine.get() == falar.IA and not self._confirmar_modelo_ia():
             return
@@ -946,7 +1500,7 @@ class Janela:
             return
         alvos = self._selecionados()
         if not alvos:
-            messagebox.showinfo("narrar", "Escolha ao menos um arquivo na lista.")
+            messagebox.showinfo("narrar", "Marque ao menos um arquivo nos cartões.")
             return
         plano = self._escolher_onde_salvar_texto(alvos)
         if not plano:

@@ -16,13 +16,27 @@ Procure **narrar** no menu de aplicativos, ou:
 narrar-ui          # ou:  narrar --ui
 ```
 
-Na janela você escolhe os arquivos na lista (dá para marcar vários), a voz, o formato, e
-clica em **Narrar**. O painel de baixo mostra o que está acontecendo, e o botão **Tocar
-último áudio** toca o que acabou de sair. **Ouvir amostra** gera e toca uma frase curta na
-voz marcada, para você comparar antes de processar um capítulo inteiro.
+Na janela você marca os arquivos nos cartões (dá para marcar vários), escolhe a voz e o
+formato, e clica em **Narrar**. O painel de baixo mostra o que está acontecendo, e o botão
+**Tocar último áudio** toca o que acabou de sair. **Ouvir amostra** gera e toca uma frase
+curta na voz marcada, para você comparar antes de processar um capítulo inteiro.
 
-O botão **Adicionar arquivo…** copia de qualquer lugar do disco para `entrada/`, então você
-não precisa mexer em pasta na mão.
+A `entrada/` aparece como uma grade de cartões, não como uma lista sem fim:
+
+- **pastas** para separar por obra — clique no cartão para entrar, e nas migalhas de pão
+  (`entrada › tree-of-eaons`) para voltar. **+ Nova pasta** cria uma dentro da que está
+  aberta; botão direito no cartão da pasta renomeia ou apaga
+- **busca por nome**, que varre toda a `entrada/` e não só a pasta aberta
+- **páginas** de nove cartões, com `‹` e `›`
+- **Mover…** leva o que está marcado para outra pasta, e **Apagar origem** apaga do disco
+  os arquivos de origem marcados (o áudio já gerado em `saida/` fica)
+
+A marca acompanha você ao trocar de pasta, buscar ou virar de página, então dá para juntar
+capítulos de lugares diferentes numa narração só. **Marcar a página** marca (ou desmarca)
+tudo o que está à vista.
+
+O botão **+ Adicionar** copia de qualquer lugar do disco para a pasta que está aberta,
+então você não precisa mexer em pasta na mão.
 
 A síntese roda em segundo plano: a janela continua respondendo enquanto trabalha.
 
@@ -91,7 +105,7 @@ caso ele não pergunta o caminho.
 
 | Pasta | Responsabilidade |
 |---|---|
-| `entrada/` | onde você joga os `.pdf`, `.md` e `.txt`. É o único lugar que você mexe |
+| `entrada/` | onde você joga os `.pdf`, `.md` e `.txt`, em subpastas se quiser. É o único lugar que você mexe |
 | `texto/` | o texto extraído e limpo, em `.md`. Serve para conferir antes de ouvir |
 | `saida/` | os `.mp3` prontos |
 | `vozes/` | os modelos do Piper, 61 MB cada |
