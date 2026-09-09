@@ -241,6 +241,8 @@ prosódia às vezes escorrega em número e sigla.
 
 A voz de IA tem só três vozes pt-BR, e não roda em GPU aqui: em CPU são ~4x o tempo real,
 contra ~25x do piper. Para um livro inteiro, o piper ainda é o caminho mais rápido.
-# conversor_texto_audio
-# conversor_texto_audio
-# conversor_texto_audio
+
+## Licença
+
+MIT — veja [LICENSE](LICENSE). Use, modifique e redistribua à vontade, inclusive
+em projeto comercial; só mantenha o aviso de copyright junto das cópias.
