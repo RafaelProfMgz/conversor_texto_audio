@@ -14,6 +14,16 @@ pub fn tamanho(bytes: u64) -> String {
     }
 }
 
+/// O nome que a janela dá a cada motor.
+pub fn nome_do_motor(motor: narrar_nucleo::caminhos::Motor) -> &'static str {
+    use narrar_nucleo::caminhos::Motor;
+    match motor {
+        Motor::Piper => "Rápida",
+        Motor::Ia => "Natural",
+        Motor::Qwen3 => "Expressiva",
+    }
+}
+
 pub fn megabytes(bytes: u64) -> String {
     format!("{} MB", (bytes as f64 / 1_000_000.0).round() as u64)
 }

@@ -39,9 +39,9 @@ seguidas de **narrar** em minúsculas. É o ícone do app e o canto do topo.
 ```
 ┌ topo: marca · busca ───────────────────────── tema · ajustes ┐
 │ Biblioteca (entrada/)                  │ Narração            │
-│ migalhas: entrada › obra               │ motor: Rápida | Natural
+│ migalhas: entrada › obra               │ motor: Rápida | Natural | Expressiva
 │ lista/grade de pastas e arquivos       │ voz (cartões)       │
-│ marcar, mover, apagar, + adicionar     │ ritmo (só Natural)  │
+│ marcar, mover, apagar, + adicionar     │ ritmo (só IA)       │
 │                                        │ formato             │
 │                                        │ [ Narrar 3 arquivos ]│
 │                                        │ Ouvir amostra       │
@@ -51,8 +51,10 @@ seguidas de **narrar** em minúsculas. É o ícone do app e o canto do topo.
 └──────────────────────────────────────────────────────────────┘
 ```
 
-Motores com nome de gente: **Rápida** (piper, ~25x tempo real) e **Natural** (voz de IA,
-~4x, baixa 338 MB na primeira vez, com aviso antes).
+Motores com nome de gente: **Rápida** (piper, ~25x tempo real), **Natural** (voz de IA,
+~4x, baixa 338 MB na primeira vez, com aviso antes) e **Expressiva** (Qwen3-TTS, ~0,7x,
+baixa 3150 MB na primeira vez, com aviso antes). A legenda de cada motor diz a velocidade
+medida e, quando falta, o tamanho do download.
 
 ## Movimento
 

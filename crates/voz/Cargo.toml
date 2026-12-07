@@ -13,6 +13,12 @@ ort.workspace = true
 hound.workspace = true
 ureq.workspace = true
 unicode-normalization.workspace = true
+tokenizers.workspace = true
+
+[features]
+gpu-cuda = ["ort/cuda"]
+gpu-webgpu = ["ort/webgpu"]
+gpu-directml = ["ort/directml"]
 
 [build-dependencies]
 cmake = "0.1"

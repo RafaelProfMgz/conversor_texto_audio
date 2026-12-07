@@ -1,4 +1,5 @@
-//! Texto em áudio, offline. Piper (rápido) e Kokoro (voz de IA), os dois em ONNX.
+//! Texto em áudio, offline. Piper (rápido), Kokoro (voz de IA) e Qwen3-TTS
+//! (expressiva), os três em ONNX.
 //! Não sabe de tela nem de onde o texto veio.
 
 mod audio;
@@ -6,6 +7,7 @@ mod espeak;
 mod kokoro;
 mod modelo;
 mod piper;
+mod qwen3;
 #[cfg(test)]
 mod testes;
 
@@ -21,6 +23,8 @@ pub enum FalaError {
     VozAusente(String),
     #[error("o modelo da voz de IA não está baixado")]
     ModeloIaAusente,
+    #[error("o modelo da voz expressiva não está baixado")]
+    ModeloQwen3Ausente,
     #[error("texto vazio, nada para falar")]
     TextoVazio,
     #[error("cancelado")]
@@ -124,7 +128,38 @@ pub fn vozes(pastas: &Pastas) -> Vec<InfoVoz> {
             ),
         });
     }
+    for (id, genero) in qwen3::VOZES {
+        lista.push(InfoVoz {
+            id: (*id).into(),
+            nome: capitalizar(id),
+            motor: Motor::Qwen3,
+            descricao: format!("Voz expressiva (Qwen3-TTS), {genero}"),
+        });
+    }
     lista
+}
+
+/// Aceleração compilada para a voz expressiva: `CPU`, `CUDA`, `WebGPU` ou `DirectML`.
+pub fn qwen3_acelerador() -> &'static str {
+    qwen3::acelerador()
+}
+
+pub fn qwen3_instalada(pastas: &Pastas) -> bool {
+    modelo::QWEN3.instalado(pastas)
+}
+
+/// Bytes que ainda faltam baixar do modelo da voz expressiva.
+pub fn qwen3_falta_baixar(pastas: &Pastas) -> u64 {
+    modelo::QWEN3.falta_baixar(pastas)
+}
+
+/// O progresso aqui é em bytes: `(baixados, total)`.
+pub fn baixar_qwen3(
+    pastas: &Pastas,
+    progresso: Progresso,
+    cancelar: &AtomicBool,
+) -> Result<(), FalaError> {
+    modelo::QWEN3.baixar(pastas, progresso, cancelar)
 }
 
 pub fn ia_instalada(pastas: &Pastas) -> bool {
@@ -172,8 +207,14 @@ pub fn sintetizar(
                 0,
             )
         }
-        Motor::Ia => {
-            if kokoro::voz_do_modelo(&pedido.voz).is_none() {
+        Motor::Ia | Motor::Qwen3 => {
+            let ia = pedido.motor == Motor::Ia;
+            let voz_valida = if ia {
+                kokoro::voz_do_modelo(&pedido.voz).is_some()
+            } else {
+                qwen3::VOZES.iter().any(|(id, _)| *id == pedido.voz)
+            };
+            if !voz_valida {
                 return Err(FalaError::VozAusente(pedido.voz.clone()));
             }
             if !prosodia::NOMES_RITMOS.contains(&pedido.ritmo.as_str()) {
@@ -183,8 +224,11 @@ pub fn sintetizar(
                     prosodia::NOMES_RITMOS.join(", ")
                 )));
             }
-            if !modelo::instalado(pastas) {
+            if ia && !modelo::instalado(pastas) {
                 return Err(FalaError::ModeloIaAusente);
+            }
+            if !ia && !modelo::QWEN3.instalado(pastas) {
+                return Err(FalaError::ModeloQwen3Ausente);
             }
             let ritmo = prosodia::ritmo(&pedido.ritmo);
             let (fatias, emendas) = prosodia::preparar(&texto, &ritmo, prosodia::LIMITE);
@@ -198,14 +242,22 @@ pub fn sintetizar(
                     pausa_depois: f.pausa_depois,
                 })
                 .collect();
-            let entrada = kokoro::Entrada {
-                pasta_espeak: &espeak,
-                modelo: &modelo::caminho(pastas, modelo::ARQUIVOS[0].0),
-                vozes: &modelo::caminho(pastas, modelo::ARQUIVOS[1].0),
-                voz: &pedido.voz,
-                velocidade: ritmo.velocidade,
+            let amostras = if ia {
+                let entrada = kokoro::Entrada {
+                    pasta_espeak: &espeak,
+                    modelo: &modelo::caminho(pastas, modelo::ARQUIVOS[0].caminho),
+                    vozes: &modelo::caminho(pastas, modelo::ARQUIVOS[1].caminho),
+                    voz: &pedido.voz,
+                    velocidade: ritmo.velocidade,
+                };
+                kokoro::falar(&entrada, &fatias, progresso, cancelar)?
+            } else {
+                let entrada = qwen3::Entrada {
+                    pasta: &modelo::QWEN3.pasta(pastas),
+                    voz: &pedido.voz,
+                };
+                qwen3::falar(&entrada, &fatias, progresso, cancelar)?
             };
-            let amostras = kokoro::falar(&entrada, &fatias, progresso, cancelar)?;
             (amostras, emendas)
         }
     };

@@ -11,6 +11,9 @@ texto
 # nem no pacote da release.
 vozes/kokoro/
 
+# O modelo da voz expressiva (Qwen3-TTS) são 3,1 GB baixados no primeiro uso.
+vozes/qwen3/
+
 # Preferências da máquina de quem usa (motor, voz, ritmo). O pronuncia.json
 # continua versionado, porque é conteúdo do app.
 config/config.json

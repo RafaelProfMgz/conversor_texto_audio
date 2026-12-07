@@ -15,6 +15,7 @@ use narrar_voz::{FalaError, InfoVoz, Pedido, Progresso, Resultado};
 use crate::servico::{Extraido, Servico};
 
 const MODELO_IA: u64 = 338_000_000;
+const MODELO_QWEN3: u64 = 3_150_230_015;
 static CONTADOR: AtomicUsize = AtomicUsize::new(0);
 
 pub fn ativo() -> bool {
@@ -25,6 +26,7 @@ pub struct DemoServico {
     pastas: Pastas,
     config: Mutex<Config>,
     ia: AtomicBool,
+    qwen3: AtomicBool,
     passo: Duration,
 }
 
@@ -48,6 +50,7 @@ impl DemoServico {
             pastas,
             config: Mutex::new(Config::default()),
             ia: AtomicBool::new(false),
+            qwen3: AtomicBool::new(false),
             passo: Duration::from_millis(110),
         }
     }
@@ -70,6 +73,7 @@ impl DemoServico {
             match motor {
                 Motor::Piper => c.voz = voz.into(),
                 Motor::Ia => c.voz_ia = voz.into(),
+                Motor::Qwen3 => c.voz_qwen3 = voz.into(),
             }
         }
         self
@@ -198,31 +202,50 @@ impl Servico for DemoServico {
                 "Masculina, narrador de audiolivro",
             ),
             voz("lia", "lia", Motor::Ia, "Feminina, expressiva"),
+            voz("clara", "clara", Motor::Qwen3, "Feminina, clara e viva"),
+            voz("tomas", "tomas", Motor::Qwen3, "Masculina, de narrador"),
         ]
     }
 
-    fn ia_instalada(&self) -> bool {
-        self.ia.load(Ordering::SeqCst)
-    }
-
-    fn ia_falta_baixar(&self) -> u64 {
-        if self.ia_instalada() {
-            0
-        } else {
-            MODELO_IA
+    fn modelo_instalado(&self, motor: Motor) -> bool {
+        match motor {
+            Motor::Piper => true,
+            Motor::Ia => self.ia.load(Ordering::SeqCst),
+            Motor::Qwen3 => self.qwen3.load(Ordering::SeqCst),
         }
     }
 
-    fn baixar_ia(&self, progresso: Progresso, cancelar: &AtomicBool) -> Result<(), FalaError> {
+    fn modelo_falta_baixar(&self, motor: Motor) -> u64 {
+        if self.modelo_instalado(motor) {
+            return 0;
+        }
+        match motor {
+            Motor::Piper => 0,
+            Motor::Ia => MODELO_IA,
+            Motor::Qwen3 => MODELO_QWEN3,
+        }
+    }
+
+    fn baixar_modelo(
+        &self,
+        motor: Motor,
+        progresso: Progresso,
+        cancelar: &AtomicBool,
+    ) -> Result<(), FalaError> {
+        let (marca, tamanho) = match motor {
+            Motor::Piper => return Ok(()),
+            Motor::Ia => (&self.ia, MODELO_IA),
+            Motor::Qwen3 => (&self.qwen3, MODELO_QWEN3),
+        };
         let passos = 40u64;
         for i in 0..=passos {
             if cancelar.load(Ordering::SeqCst) {
                 return Err(FalaError::Cancelado);
             }
-            progresso((MODELO_IA * i / passos) as usize, MODELO_IA as usize);
+            progresso((tamanho * i / passos) as usize, tamanho as usize);
             std::thread::sleep(self.passo);
         }
-        self.ia.store(true, Ordering::SeqCst);
+        marca.store(true, Ordering::SeqCst);
         Ok(())
     }
 

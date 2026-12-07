@@ -53,6 +53,7 @@ pub enum Dialogo {
         todos: bool,
     },
     ConfirmarModelo {
+        motor: Motor,
         bytes: u64,
         depois: Depois,
     },
@@ -96,6 +97,8 @@ pub struct App {
     pub(crate) guardar_texto: bool,
     pub(crate) ia_pronta: bool,
     pub(crate) ia_falta: u64,
+    pub(crate) qwen3_pronta: bool,
+    pub(crate) qwen3_falta: u64,
     pub(crate) ffmpeg: bool,
     pub(crate) dialogo: Option<Dialogo>,
     pub(crate) dialogo_novo: bool,
@@ -129,6 +132,8 @@ impl App {
             guardar_texto: true,
             ia_pronta: false,
             ia_falta: 0,
+            qwen3_pronta: false,
+            qwen3_falta: 0,
             ffmpeg: true,
             dialogo: None,
             dialogo_novo: false,
@@ -204,12 +209,34 @@ impl App {
     }
 
     pub(crate) fn atualizar_modelo(&mut self) {
-        self.ia_pronta = self.svc.ia_instalada();
+        self.ia_pronta = self.svc.modelo_instalado(Motor::Ia);
         self.ia_falta = if self.ia_pronta {
             0
         } else {
-            self.svc.ia_falta_baixar()
+            self.svc.modelo_falta_baixar(Motor::Ia)
         };
+        self.qwen3_pronta = self.svc.modelo_instalado(Motor::Qwen3);
+        self.qwen3_falta = if self.qwen3_pronta {
+            0
+        } else {
+            self.svc.modelo_falta_baixar(Motor::Qwen3)
+        };
+    }
+
+    pub(crate) fn modelo_pronto(&self, motor: Motor) -> bool {
+        match motor {
+            Motor::Piper => true,
+            Motor::Ia => self.ia_pronta,
+            Motor::Qwen3 => self.qwen3_pronta,
+        }
+    }
+
+    pub(crate) fn modelo_falta(&self, motor: Motor) -> u64 {
+        match motor {
+            Motor::Piper => 0,
+            Motor::Ia => self.ia_falta,
+            Motor::Qwen3 => self.qwen3_falta,
+        }
     }
 
     fn escolher_vozes_validas(&mut self) {
@@ -233,6 +260,15 @@ impl App {
                 self.cfg.voz_ia = id;
             }
         }
+        if !self
+            .vozes
+            .iter()
+            .any(|v| v.motor == Motor::Qwen3 && v.id == self.cfg.voz_qwen3)
+        {
+            if let Some(id) = primeira(&self.vozes, Motor::Qwen3) {
+                self.cfg.voz_qwen3 = id;
+            }
+        }
     }
 
     pub(crate) fn vozes_do_motor(&self) -> Vec<&InfoVoz> {
@@ -246,6 +282,7 @@ impl App {
         match self.cfg.engine {
             Motor::Piper => &self.cfg.voz,
             Motor::Ia => &self.cfg.voz_ia,
+            Motor::Qwen3 => &self.cfg.voz_qwen3,
         }
     }
 
@@ -649,7 +686,7 @@ impl App {
     }
 
     fn precisa_baixar(&self) -> bool {
-        self.cfg.engine == Motor::Ia && !self.ia_pronta
+        !self.modelo_pronto(self.cfg.engine)
     }
 
     pub fn iniciar_narrar(&mut self) {
@@ -666,7 +703,8 @@ impl App {
         }
         if self.precisa_baixar() {
             self.dialogo = Some(Dialogo::ConfirmarModelo {
-                bytes: self.ia_falta,
+                motor: self.cfg.engine,
+                bytes: self.modelo_falta(self.cfg.engine),
                 depois: Depois::Narrar,
             });
             self.dialogo_novo = true;
@@ -696,7 +734,8 @@ impl App {
         }
         if self.precisa_baixar() {
             self.dialogo = Some(Dialogo::ConfirmarModelo {
-                bytes: self.ia_falta,
+                motor: self.cfg.engine,
+                bytes: self.modelo_falta(self.cfg.engine),
                 depois: Depois::Amostra,
             });
             self.dialogo_novo = true;
@@ -716,13 +755,14 @@ impl App {
             return;
         }
         self.dialogo = Some(Dialogo::ConfirmarModelo {
-            bytes: self.ia_falta,
+            motor: self.cfg.engine,
+            bytes: self.modelo_falta(self.cfg.engine),
             depois: Depois::Baixar,
         });
         self.dialogo_novo = true;
     }
 
-    pub(crate) fn modelo_confirmado(&mut self, ctx: &Context, depois: Depois) {
+    pub(crate) fn modelo_confirmado(&mut self, ctx: &Context, depois: Depois, motor: Motor) {
         match depois {
             Depois::Narrar => self.escolher_destino(TipoFluxo::Narrar, true),
             Depois::Amostra => self.comecar(
@@ -732,7 +772,7 @@ impl App {
                     baixar_modelo: true,
                 },
             ),
-            Depois::Baixar => self.comecar(ctx, Tarefa::BaixarModelo),
+            Depois::Baixar => self.comecar(ctx, Tarefa::BaixarModelo(motor)),
         }
     }
 

@@ -11,7 +11,7 @@ use narrar_nucleo::caminhos::{Formato, Motor};
 use narrar_voz::{FalaError, Pedido};
 
 use crate::colisao::Item;
-use crate::formato::{duracao, megabytes};
+use crate::formato::{duracao, megabytes, nome_do_motor};
 use crate::mensagens::{da_extracao, da_fala, linha_de_erro, Aviso};
 use crate::servico::Servico;
 
@@ -51,7 +51,7 @@ pub enum Tarefa {
         opcoes: Opcoes,
         baixar_modelo: bool,
     },
-    BaixarModelo,
+    BaixarModelo(Motor),
 }
 
 impl Tarefa {
@@ -60,7 +60,7 @@ impl Tarefa {
             Tarefa::Narrar { .. } => "Narrando",
             Tarefa::Converter { .. } => "Convertendo para texto",
             Tarefa::Amostra { .. } => "Gerando amostra",
-            Tarefa::BaixarModelo => "Baixando o modelo",
+            Tarefa::BaixarModelo(_) => "Baixando o modelo",
         }
     }
 }
@@ -162,7 +162,7 @@ impl Saida {
 
 fn executar(svc: &dyn Servico, tarefa: Tarefa, s: &Saida, cancelar: &AtomicBool) -> (bool, usize) {
     match tarefa {
-        Tarefa::BaixarModelo => match baixar(svc, s, cancelar) {
+        Tarefa::BaixarModelo(motor) => match baixar(svc, motor, s, cancelar) {
             Ok(()) => (false, 0),
             Err(cancelado) => (cancelado, usize::from(!cancelado)),
         },
@@ -172,7 +172,7 @@ fn executar(svc: &dyn Servico, tarefa: Tarefa, s: &Saida, cancelar: &AtomicBool)
             baixar_modelo,
         } => {
             if baixar_modelo {
-                if let Err(c) = baixar(svc, s, cancelar) {
+                if let Err(c) = baixar(svc, opcoes.motor, s, cancelar) {
                     return (c, usize::from(!c));
                 }
             }
@@ -184,7 +184,7 @@ fn executar(svc: &dyn Servico, tarefa: Tarefa, s: &Saida, cancelar: &AtomicBool)
             baixar_modelo,
         } => {
             if baixar_modelo {
-                if let Err(c) = baixar(svc, s, cancelar) {
+                if let Err(c) = baixar(svc, opcoes.motor, s, cancelar) {
                     return (c, usize::from(!c));
                 }
             }
@@ -194,12 +194,13 @@ fn executar(svc: &dyn Servico, tarefa: Tarefa, s: &Saida, cancelar: &AtomicBool)
 }
 
 /// `Err(true)` é cancelamento; `Err(false)`, falha já avisada.
-fn baixar(svc: &dyn Servico, s: &Saida, cancelar: &AtomicBool) -> Result<(), bool> {
-    if svc.ia_instalada() {
+fn baixar(svc: &dyn Servico, motor: Motor, s: &Saida, cancelar: &AtomicBool) -> Result<(), bool> {
+    if svc.modelo_instalado(motor) {
         return Ok(());
     }
-    s.enviar(Evento::Etapa("Baixando o modelo da voz Natural".into()));
-    s.linha(Nivel::Titulo, "Modelo da voz Natural");
+    let voz = nome_do_motor(motor);
+    s.enviar(Evento::Etapa(format!("Baixando o modelo da voz {voz}")));
+    s.linha(Nivel::Titulo, format!("Modelo da voz {voz}"));
     let cb = |feito: usize, total: usize| {
         let f = (total > 0).then(|| feito as f32 / total as f32);
         s.fracao(
@@ -207,7 +208,7 @@ fn baixar(svc: &dyn Servico, s: &Saida, cancelar: &AtomicBool) -> Result<(), boo
             format!("{} de {}", megabytes(feito as u64), megabytes(total as u64)),
         );
     };
-    match svc.baixar_ia(&cb, cancelar) {
+    match svc.baixar_modelo(motor, &cb, cancelar) {
         Ok(()) => {
             s.linha(Nivel::Ok, "  modelo pronto");
             Ok(())
@@ -215,7 +216,7 @@ fn baixar(svc: &dyn Servico, s: &Saida, cancelar: &AtomicBool) -> Result<(), boo
         Err(FalaError::Cancelado) => Err(true),
         Err(e) => {
             let aviso = Aviso::novo(
-                "Não consegui baixar o modelo da voz Natural",
+                format!("Não consegui baixar o modelo da voz {voz}"),
                 e.to_string(),
                 "Confira a conexão e tente de novo. A voz Rápida funciona sem o modelo.",
             );

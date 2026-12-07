@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-use narrar_nucleo::caminhos::{self, Config, Pastas};
+use narrar_nucleo::caminhos::{self, Config, Motor, Pastas};
 use narrar_nucleo::extrair::{self, ExtracaoError};
 use narrar_voz::{FalaError, InfoVoz, Pedido, Progresso, Resultado};
 
@@ -21,9 +21,14 @@ pub trait Servico: Send + Sync {
     fn salvar_config(&self, config: &Config) -> io::Result<()>;
     fn pronuncia(&self) -> Vec<(String, String)>;
     fn vozes(&self) -> Vec<InfoVoz>;
-    fn ia_instalada(&self) -> bool;
-    fn ia_falta_baixar(&self) -> u64;
-    fn baixar_ia(&self, progresso: Progresso, cancelar: &AtomicBool) -> Result<(), FalaError>;
+    fn modelo_instalado(&self, motor: Motor) -> bool;
+    fn modelo_falta_baixar(&self, motor: Motor) -> u64;
+    fn baixar_modelo(
+        &self,
+        motor: Motor,
+        progresso: Progresso,
+        cancelar: &AtomicBool,
+    ) -> Result<(), FalaError>;
     fn sintetizar(
         &self,
         pedido: &Pedido,
@@ -73,16 +78,33 @@ impl Servico for ServicoReal {
         narrar_voz::vozes(&self.pastas)
     }
 
-    fn ia_instalada(&self) -> bool {
-        narrar_voz::ia_instalada(&self.pastas)
+    fn modelo_instalado(&self, motor: Motor) -> bool {
+        match motor {
+            Motor::Piper => true,
+            Motor::Ia => narrar_voz::ia_instalada(&self.pastas),
+            Motor::Qwen3 => narrar_voz::qwen3_instalada(&self.pastas),
+        }
     }
 
-    fn ia_falta_baixar(&self) -> u64 {
-        narrar_voz::ia_falta_baixar(&self.pastas)
+    fn modelo_falta_baixar(&self, motor: Motor) -> u64 {
+        match motor {
+            Motor::Piper => 0,
+            Motor::Ia => narrar_voz::ia_falta_baixar(&self.pastas),
+            Motor::Qwen3 => narrar_voz::qwen3_falta_baixar(&self.pastas),
+        }
     }
 
-    fn baixar_ia(&self, progresso: Progresso, cancelar: &AtomicBool) -> Result<(), FalaError> {
-        narrar_voz::baixar_ia(&self.pastas, progresso, cancelar)
+    fn baixar_modelo(
+        &self,
+        motor: Motor,
+        progresso: Progresso,
+        cancelar: &AtomicBool,
+    ) -> Result<(), FalaError> {
+        match motor {
+            Motor::Piper => Ok(()),
+            Motor::Ia => narrar_voz::baixar_ia(&self.pastas, progresso, cancelar),
+            Motor::Qwen3 => narrar_voz::baixar_qwen3(&self.pastas, progresso, cancelar),
+        }
     }
 
     fn sintetizar(

@@ -73,25 +73,50 @@ fn com_barra<T>(modelo: &str, trabalho: impl FnOnce(&(dyn Fn(usize, usize) + Syn
     r
 }
 
-/// A voz de IA precisa de um modelo grande que não vem no pacote. Devolve se
+fn voz_padrao(cfg: &narrar_nucleo::caminhos::Config, motor: Motor) -> String {
+    match motor {
+        Motor::Piper => cfg.voz.clone(),
+        Motor::Ia => cfg.voz_ia.clone(),
+        Motor::Qwen3 => cfg.voz_qwen3.clone(),
+    }
+}
+
+/// As vozes de IA precisam de um modelo grande que não vem no pacote. Devolve se
 /// pode seguir; pergunta antes de gastar a banda de quem chamou.
-pub fn garantir_modelo_ia(pastas: &Pastas, perguntar: bool) -> bool {
-    if narrar_voz::ia_instalada(pastas) {
+pub fn garantir_modelo(pastas: &Pastas, motor: Motor, perguntar: bool) -> bool {
+    let (nome, instalado, falta) = match motor {
+        Motor::Piper => return true,
+        Motor::Ia => (
+            "a voz de IA",
+            narrar_voz::ia_instalada(pastas),
+            narrar_voz::ia_falta_baixar(pastas),
+        ),
+        Motor::Qwen3 => (
+            "a voz expressiva",
+            narrar_voz::qwen3_instalada(pastas),
+            narrar_voz::qwen3_falta_baixar(pastas),
+        ),
+    };
+    if instalado {
         return true;
     }
 
-    let mb = narrar_voz::ia_falta_baixar(pastas) as f64 / 1e6;
-    println!("\na voz de IA precisa baixar o modelo ({mb:.0} MB), uma única vez.");
+    let mb = falta as f64 / 1e6;
+    println!("\n{nome} precisa baixar o modelo ({mb:.0} MB), uma única vez.");
     if perguntar {
         let resposta = ler("baixar agora? s/n: ").unwrap_or_default();
         if !resposta.trim().eq_ignore_ascii_case("s") {
-            println!("  cancelado: a voz de IA não vai funcionar sem ele");
+            println!("  cancelado: {nome} não vai funcionar sem ele");
             return false;
         }
     }
 
     let r = com_barra("  [{bar:34}] {bytes}/{total_bytes}", |progresso| {
-        narrar_voz::baixar_ia(pastas, progresso, &CANCELAR)
+        if motor == Motor::Qwen3 {
+            narrar_voz::baixar_qwen3(pastas, progresso, &CANCELAR)
+        } else {
+            narrar_voz::baixar_ia(pastas, progresso, &CANCELAR)
+        }
     });
     match r {
         Ok(()) => {
@@ -152,15 +177,12 @@ pub fn narrar(
 ) -> Result<Option<Resultado>> {
     let cfg = pastas.config();
     let motor = o.motor.unwrap_or(cfg.engine);
-    let voz = o.voz.clone().unwrap_or_else(|| match motor {
-        Motor::Ia => cfg.voz_ia.clone(),
-        Motor::Piper => cfg.voz.clone(),
-    });
+    let voz = o.voz.clone().unwrap_or_else(|| voz_padrao(&cfg, motor));
     let ritmo = o.ritmo.clone().unwrap_or_else(|| cfg.ritmo.clone());
     let formato = o.formato.unwrap_or(cfg.formato);
 
-    if motor == Motor::Ia && !garantir_modelo_ia(pastas, true) {
-        bail!("modelo da voz de IA não disponível");
+    if !garantir_modelo(pastas, motor, true) {
+        bail!("modelo da voz não disponível");
     }
 
     println!("\n{}", nome_do_arquivo(origem));
@@ -193,6 +215,10 @@ pub fn narrar(
 
     match motor {
         Motor::Ia => println!("  falando com voz de IA '{voz}', ritmo {ritmo}…"),
+        Motor::Qwen3 => println!(
+            "  falando com voz expressiva '{voz}', ritmo {ritmo} ({})…",
+            narrar_voz::qwen3_acelerador()
+        ),
         Motor::Piper => println!("  falando com voz '{voz}'…"),
     }
 
@@ -277,14 +303,11 @@ pub fn amostras(pastas: &Pastas, voz_unica: Option<&str>) -> Result<()> {
 pub fn narrar_texto(pastas: &Pastas, texto: &str, o: &Opcoes) -> Result<()> {
     let cfg = pastas.config();
     let motor = o.motor.unwrap_or(cfg.engine);
-    if motor == Motor::Ia && !garantir_modelo_ia(pastas, false) {
-        bail!("não consegui preparar o modelo da voz de IA");
+    if !garantir_modelo(pastas, motor, false) {
+        bail!("não consegui preparar o modelo da voz");
     }
     let formato = o.formato.unwrap_or(cfg.formato);
-    let voz = o.voz.clone().unwrap_or_else(|| match motor {
-        Motor::Ia => cfg.voz_ia.clone(),
-        Motor::Piper => cfg.voz.clone(),
-    });
+    let voz = o.voz.clone().unwrap_or_else(|| voz_padrao(&cfg, motor));
     let destino = o
         .saida
         .clone()
@@ -336,8 +359,23 @@ pub fn listar_vozes(pastas: &Pastas) {
     for v in vozes_do_motor(pastas, Motor::Ia) {
         linha(&v, &cfg.voz_ia);
     }
+    let estado = if narrar_voz::qwen3_instalada(pastas) {
+        "baixado".to_string()
+    } else {
+        format!(
+            "baixa {:.0} MB no 1º uso",
+            narrar_voz::qwen3_falta_baixar(pastas) as f64 / 1e6
+        )
+    };
     println!(
-        "\nritmos da voz de IA: {}  (padrão {})",
+        "\nvoz expressiva — qwen3 ({estado}, {}), use com --qwen3:",
+        narrar_voz::qwen3_acelerador()
+    );
+    for v in vozes_do_motor(pastas, Motor::Qwen3) {
+        linha(&v, &cfg.voz_qwen3);
+    }
+    println!(
+        "\nritmos das vozes de IA: {}  (padrão {})",
         narrar_nucleo::prosodia::NOMES_RITMOS.join(", "),
         cfg.ritmo
     );

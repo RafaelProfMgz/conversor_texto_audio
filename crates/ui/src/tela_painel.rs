@@ -4,7 +4,7 @@ use egui::{vec2, RichText, Ui};
 use narrar_nucleo::caminhos::{Formato, Motor};
 
 use crate::app::App;
-use crate::formato::{megabytes, plural};
+use crate::formato::{megabytes, nome_do_motor, plural};
 use crate::icones::Icone;
 use crate::tema::paleta;
 use crate::widgets::{self, Botao};
@@ -46,7 +46,11 @@ impl App {
         widgets::rotulo_de_campo(ui, "Motor");
         widgets::segmento(
             ui,
-            &[(Motor::Piper, "Rápida"), (Motor::Ia, "Natural")],
+            &[
+                (Motor::Piper, nome_do_motor(Motor::Piper)),
+                (Motor::Ia, nome_do_motor(Motor::Ia)),
+                (Motor::Qwen3, nome_do_motor(Motor::Qwen3)),
+            ],
             &mut self.cfg.engine,
             true,
         );
@@ -59,24 +63,33 @@ impl App {
                 ui,
                 "Voz de IA, mais natural. Cerca de 4 vezes o tempo real.",
             ),
-            Motor::Ia => {
+            Motor::Qwen3 if self.qwen3_pronta => widgets::legenda(
+                ui,
+                "Voz expressiva (Qwen3-TTS). Mais lenta que o áudio: cerca de 0,7 vez o tempo real na CPU.",
+            ),
+            motor => {
+                let falta = self.modelo_falta(motor);
+                let voz = nome_do_motor(motor);
                 widgets::cartao(&pal)
                     .inner_margin(egui::Margin::same(12))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.label(
-                            RichText::new(format!(
-                                "Falta baixar o modelo ({}).",
-                                megabytes(self.ia_falta)
-                            ))
-                            .color(pal.texto)
-                            .strong(),
+                            RichText::new(format!("Falta baixar o modelo ({}).", megabytes(falta)))
+                                .color(pal.texto)
+                                .strong(),
                         );
                         widgets::legenda(
                             ui,
-                            "É só uma vez. Depois a voz Natural funciona sem internet.",
+                            format!("É só uma vez. Depois a voz {voz} funciona sem internet."),
                         );
-                        let rotulo = format!("Baixar modelo ({})", megabytes(self.ia_falta));
+                        if motor == Motor::Qwen3 {
+                            widgets::legenda(
+                                ui,
+                                "Expressiva é a mais lenta: cerca de 0,7 vez o tempo real na CPU.",
+                            );
+                        }
+                        let rotulo = format!("Baixar modelo ({})", megabytes(falta));
                         if Botao::novo(&rotulo)
                             .ativo(!self.ocupado())
                             .mostrar(ui)
@@ -110,10 +123,13 @@ impl App {
                         self.abrir_pasta(&p);
                     }
                 }
-                Motor::Ia => {
+                Motor::Ia | Motor::Qwen3 => {
                     widgets::legenda(
                         ui,
-                        "As vozes Naturais aparecem depois que o modelo for baixado.",
+                        format!(
+                            "As vozes {} aparecem depois que o modelo for baixado.",
+                            nome_do_motor(self.cfg.engine)
+                        ),
                     );
                 }
             }
@@ -137,6 +153,7 @@ impl App {
             match self.cfg.engine {
                 Motor::Piper => self.cfg.voz = id,
                 Motor::Ia => self.cfg.voz_ia = id,
+                Motor::Qwen3 => self.cfg.voz_qwen3 = id,
             }
         }
         let _ = pal;
@@ -144,7 +161,7 @@ impl App {
     }
 
     fn bloco_ritmo(&mut self, ui: &mut Ui) {
-        if self.cfg.engine != Motor::Ia {
+        if self.cfg.engine == Motor::Piper {
             return;
         }
         widgets::rotulo_de_campo(ui, "Ritmo");
@@ -160,7 +177,11 @@ impl App {
             .iter()
             .find(|(v, _, _)| *v == atual)
             .map_or("", |(_, _, d)| *d);
-        widgets::legenda(ui, format!("{atual}: {dica}"));
+        if self.cfg.engine == Motor::Qwen3 {
+            widgets::legenda(ui, format!("{atual}: muda só as pausas entre as frases"));
+        } else {
+            widgets::legenda(ui, format!("{atual}: {dica}"));
+        }
         ui.add_space(8.0);
     }
 
