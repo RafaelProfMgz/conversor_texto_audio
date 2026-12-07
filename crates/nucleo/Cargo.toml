@@ -1,0 +1,15 @@
+[package]
+name = "narrar-nucleo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
+thiserror.workspace = true
+regex.workspace = true
+pdf-extract.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

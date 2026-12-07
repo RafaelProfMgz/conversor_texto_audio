@@ -1,3 +1,0 @@
-# Só para gerar o executável.
--r requirements.txt
-pyinstaller>=6.11.0

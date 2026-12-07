@@ -1,20 +1,21 @@
-# Atualizar narrar
+# Compilar e publicar
 
-## Via release do GitHub (executável já compilado)
-```bash
-./atualizar
-```
-Busca a última tag `v*` no repo e baixa o asset `narrar-linux.tar.gz`.
+## Compilar
 
-## Via git (código fonte / repo)
 ```bash
-./atualizar-git
+./build.sh                 # gera dist/narrar/
+cargo run -p narrar-ui     # janela, direto do fonte
+cargo run -p narrar -- capitulo.pdf
+NARRAR_DEMO=1 cargo run -p narrar-ui   # janela com dados falsos
 ```
-Faz `git fetch --tags` e faz checkout da tag mais nova.
 
-## Gerar release manualmente
+Precisa de Rust 1.92+, cmake e um compilador C/C++. O primeiro build usa a internet.
+
+## Publicar
+
 ```bash
-git tag v0.2.0
-git push origin v0.2.0
+git tag v0.4.0
+git push origin v0.4.0
 ```
-O GitHub Action `.github/workflows/release.yml` monta o binário e publica a release.
+
+O workflow `.github/workflows/release.yml` compila e publica `narrar-linux.tar.gz`.

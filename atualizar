@@ -1,3 +1,0 @@
-#!/usr/bin/env bash
-# Atualiza o narrar buscando releases novas no GitHub
-python3 "$(dirname "$0")/update.py"

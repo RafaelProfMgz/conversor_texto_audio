@@ -1,0 +1,36 @@
+[workspace]
+resolver = "2"
+members = ["crates/nucleo", "crates/voz", "crates/cli", "crates/ui"]
+
+[workspace.package]
+version = "0.4.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.92"
+
+[workspace.dependencies]
+narrar-nucleo = { path = "crates/nucleo" }
+narrar-voz = { path = "crates/voz" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+regex = "1"
+clap = { version = "4", features = ["derive"] }
+indicatif = "0.18"
+pdf-extract = "0.12"
+ctrlc = "3"
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "tracing", "download-binaries", "tls-rustls", "api-31"] }
+hound = "3"
+ureq = "3"
+unicode-normalization = "0.1"
+eframe = "0.37"
+egui = "0.37"
+rfd = "0.18"
+open = "5"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

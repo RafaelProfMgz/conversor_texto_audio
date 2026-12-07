@@ -1,0 +1,22 @@
+[package]
+name = "narrar-voz"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "build.rs"
+
+[dependencies]
+narrar-nucleo.workspace = true
+thiserror.workspace = true
+serde_json.workspace = true
+ort.workspace = true
+hound.workspace = true
+ureq.workspace = true
+unicode-normalization.workspace = true
+
+[build-dependencies]
+cmake = "0.1"
+ureq.workspace = true
+flate2 = "1"
+tar = "0.4"
+sha2 = "0.10"
