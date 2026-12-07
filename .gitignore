@@ -14,3 +14,6 @@ vozes/kokoro/
 # Preferências da máquina de quem usa (motor, voz, ritmo). O pronuncia.json
 # continua versionado, porque é conteúdo do app.
 config/config.json
+
+# Rust
+target/

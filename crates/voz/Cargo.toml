@@ -1,0 +1,9 @@
+[package]
+name = "narrar-voz"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+narrar-nucleo.workspace = true
+thiserror.workspace = true

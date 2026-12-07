@@ -1,0 +1,13 @@
+[package]
+name = "narrar-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "narrar-ui"
+path = "src/main.rs"
+
+[dependencies]
+narrar-nucleo.workspace = true
+narrar-voz.workspace = true
