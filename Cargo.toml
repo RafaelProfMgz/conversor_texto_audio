@@ -24,6 +24,10 @@ ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "
 hound = "3"
 ureq = "3"
 unicode-normalization = "0.1"
+eframe = "0.37"
+egui = "0.37"
+rfd = "0.18"
+open = "5"
 
 [profile.release]
 opt-level = 3
