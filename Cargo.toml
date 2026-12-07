@@ -22,6 +22,7 @@ pdf-extract = "0.12"
 ctrlc = "3"
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "tracing", "download-binaries", "tls-rustls", "api-31"] }
 hound = "3"
+tokenizers = { version = "0.21", default-features = false, features = ["onig"] }
 ureq = "3"
 unicode-normalization = "0.1"
 eframe = "0.37"

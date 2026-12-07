@@ -36,6 +36,11 @@ pub fn da_fala(e: &FalaError) -> Aviso {
             "Sem ele a voz Natural não fala.",
             "Use “Baixar modelo” no painel Narração, ou troque para a voz Rápida.",
         ),
+        FalaError::ModeloQwen3Ausente => Aviso::novo(
+            "O modelo da voz Expressiva ainda não foi baixado",
+            "Sem ele a voz Expressiva não fala.",
+            "Use “Baixar modelo” no painel Narração, ou troque para a voz Rápida.",
+        ),
         FalaError::TextoVazio => Aviso::novo(
             "Não há texto para falar",
             "O arquivo foi lido, mas veio vazio.",

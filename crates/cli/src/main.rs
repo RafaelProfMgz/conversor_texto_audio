@@ -76,7 +76,11 @@ struct Args {
     #[arg(long, help_heading = "Opções")]
     piper: bool,
 
-    /// ritmo da voz de IA: ok corrido, pausado, calmo
+    /// narrar com a voz expressiva (Qwen3-TTS), mais lenta
+    #[arg(long, conflicts_with_all = ["ia", "piper"], help_heading = "Opções")]
+    qwen3: bool,
+
+    /// ritmo das vozes de IA: ok corrido, pausado, calmo
     #[arg(
         long,
         value_name = "RITMO",
@@ -120,9 +124,10 @@ struct Args {
 
 impl Args {
     fn motor(&self) -> Option<Motor> {
-        match (self.ia, self.piper) {
-            (true, _) => Some(Motor::Ia),
-            (_, true) => Some(Motor::Piper),
+        match (self.ia, self.piper, self.qwen3) {
+            (true, _, _) => Some(Motor::Ia),
+            (_, true, _) => Some(Motor::Piper),
+            (_, _, true) => Some(Motor::Qwen3),
             _ => None,
         }
     }
@@ -350,6 +355,11 @@ mod testes {
         assert_eq!(a.ritmo.as_deref(), Some("calmo"));
         assert_eq!(a.opcoes().formato, Some(Formato::Wav));
         assert!(Args::try_parse_from(["narrar", "--ia", "--piper"]).is_err());
+        assert!(Args::try_parse_from(["narrar", "--qwen3", "--ia"]).is_err());
+        assert!(Args::try_parse_from(["narrar", "--qwen3", "--piper"]).is_err());
+        let q = Args::try_parse_from(["narrar", "--qwen3", "-v", "clara"]).unwrap();
+        assert_eq!(q.motor(), Some(Motor::Qwen3));
+        assert_eq!(q.opcoes().voz.as_deref(), Some("clara"));
         assert!(Args::try_parse_from(["narrar", "--ritmo", "rapido"]).is_err());
         assert!(Args::try_parse_from(["narrar", "--janela"]).unwrap().ui);
         assert_eq!(Args::try_parse_from(["narrar"]).unwrap().motor(), None);

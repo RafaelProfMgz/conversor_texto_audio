@@ -9,7 +9,7 @@ use egui::{
 
 use crate::app::{App, Dialogo};
 use crate::colisao::Acao;
-use crate::formato::{megabytes, plural};
+use crate::formato::{megabytes, nome_do_motor, plural};
 use crate::tema::{paleta, Paleta, ESCALA_MAX, ESCALA_MIN};
 use crate::widgets::{self, Botao, Estilo};
 use narrar_nucleo::caminhos::Tema;
@@ -205,15 +205,17 @@ impl App {
                     self.seguir_colisoes(Some((acao, t)));
                 }
             }
-            Dialogo::ConfirmarModelo { bytes, .. } => {
+            Dialogo::ConfirmarModelo { motor, bytes, .. } => {
+                let voz = nome_do_motor(*motor);
                 let msg = format!(
-                    "A voz Natural precisa baixar o modelo dela ({}), uma única vez. Depois funciona sem internet.",
+                    "A voz {voz} precisa baixar o modelo dela ({}), uma única vez. Depois funciona sem internet.",
                     megabytes(*bytes)
                 );
+                let titulo = format!("Baixar o modelo da voz {voz}?");
                 match confirmar_neutro(
                     ctx,
                     "modelo",
-                    "Baixar o modelo da voz Natural?",
+                    &titulo,
                     &msg,
                     "Baixar agora",
                     "Agora não",
@@ -221,8 +223,8 @@ impl App {
                 ) {
                     Saida::Fechar => manter = false,
                     Saida::Confirmar => {
-                        if let Dialogo::ConfirmarModelo { depois, .. } = d {
-                            self.modelo_confirmado(ctx, depois);
+                        if let Dialogo::ConfirmarModelo { depois, motor, .. } = d {
+                            self.modelo_confirmado(ctx, depois, motor);
                         }
                         return;
                     }

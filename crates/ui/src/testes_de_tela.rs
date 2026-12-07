@@ -292,3 +292,41 @@ fn escala_e_tema_vao_para_a_config() {
     h.run_steps(2);
     assert!((app(&mut h).svc.config().escala_texto - 1.3).abs() < 0.001);
 }
+
+#[test]
+fn expressiva_sem_modelo_pede_confirmacao_e_baixa() {
+    let mut h = montar(
+        DemoServico::novo()
+            .rapido()
+            .com_motor(Motor::Qwen3, "clara"),
+        Theme::Dark,
+        1280.0,
+        800.0,
+    );
+    cenario_principal(&mut h);
+    gravar(&mut h, "expressiva-sem-modelo-escuro-largo");
+    marcar(app(&mut h), &["Notas soltas.txt"]);
+    app(&mut h).iniciar_narrar();
+    h.run();
+    h.get_by_label("Baixar agora").click();
+    esperar_fim(&mut h);
+    let a = app(&mut h);
+    assert!(a.qwen3_pronta);
+    assert!(!a.ia_pronta);
+    assert!(a.ultimo_audio.is_some());
+}
+
+#[test]
+fn expressiva_no_painel_estreito() {
+    let mut h = montar(
+        DemoServico::novo()
+            .rapido()
+            .com_motor(Motor::Qwen3, "tomas"),
+        Theme::Light,
+        760.0,
+        900.0,
+    );
+    cenario_principal(&mut h);
+    gravar(&mut h, "expressiva-sem-modelo-claro-estreito");
+    assert_eq!(app(&mut h).voz_atual(), "tomas");
+}

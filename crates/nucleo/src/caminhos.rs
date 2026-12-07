@@ -11,6 +11,7 @@ pub enum Motor {
     #[default]
     Piper,
     Ia,
+    Qwen3,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -38,6 +39,7 @@ pub struct Config {
     pub engine: Motor,
     pub voz: String,
     pub voz_ia: String,
+    pub voz_qwen3: String,
     pub ritmo: String,
     pub qualidade_mp3: u8,
     pub formato: Formato,
@@ -53,6 +55,7 @@ impl Default for Config {
             engine: Motor::Piper,
             voz: "faber".into(),
             voz_ia: "alex".into(),
+            voz_qwen3: "clara".into(),
             ritmo: "pausado".into(),
             qualidade_mp3: 4,
             formato: Formato::Mp3,
@@ -307,6 +310,7 @@ mod testes {
                 "engine",
                 "voz",
                 "voz_ia",
+                "voz_qwen3",
                 "ritmo",
                 "qualidade_mp3",
                 "formato",
@@ -336,6 +340,24 @@ mod testes {
         assert_eq!(c.ritmo, "pausado");
         assert_eq!(c.tema, Tema::Sistema);
         assert_eq!(c.escala_texto, 1.0);
+    }
+
+    #[test]
+    fn config_aceita_o_motor_qwen3_e_a_voz_dele() {
+        let (_d, p) = pastas();
+        p.garantir().unwrap();
+        std::fs::write(
+            p.config.join("config.json"),
+            r#"{"engine": "qwen3", "voz_qwen3": "tomas"}"#,
+        )
+        .unwrap();
+        let c = p.config();
+        assert_eq!(c.engine, Motor::Qwen3);
+        assert_eq!(c.voz_qwen3, "tomas");
+        assert_eq!(Config::default().voz_qwen3, "clara");
+        p.salvar_config(&c).unwrap();
+        let json = std::fs::read_to_string(p.config.join("config.json")).unwrap();
+        assert!(json.contains("\"engine\": \"qwen3\""));
     }
 
     #[test]

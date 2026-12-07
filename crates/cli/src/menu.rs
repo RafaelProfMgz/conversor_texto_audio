@@ -32,6 +32,7 @@ fn motor_nome(m: Motor) -> &'static str {
     match m {
         Motor::Piper => "piper",
         Motor::Ia => "ia",
+        Motor::Qwen3 => "qwen3",
     }
 }
 
@@ -39,6 +40,7 @@ fn voz_do_motor(cfg: &narrar_nucleo::caminhos::Config) -> &str {
     match cfg.engine {
         Motor::Piper => &cfg.voz,
         Motor::Ia => &cfg.voz_ia,
+        Motor::Qwen3 => &cfg.voz_qwen3,
     }
 }
 
@@ -69,12 +71,13 @@ fn configurar(pastas: &Pastas) {
     }
 
     let e = resposta(format!(
-        "engine: piper ou ia (atual {}, enter para manter): ",
+        "engine: piper, ia ou qwen3 (atual {}, enter para manter): ",
         motor_nome(cfg.engine)
     ));
     match e.as_str() {
         "piper" => cfg.engine = Motor::Piper,
         "ia" => cfg.engine = Motor::Ia,
+        "qwen3" => cfg.engine = Motor::Qwen3,
         "" => {}
         outro => println!(
             "  '{outro}' não existe — mantendo {}",
@@ -94,8 +97,20 @@ fn configurar(pastas: &Pastas) {
         println!("  '{vi}' não é voz de IA — mantendo {}", cfg.voz_ia);
     }
 
+    let qwen3 = ids(pastas, Motor::Qwen3);
+    let vq = resposta(format!(
+        "voz expressiva [{}] (atual {}, enter para manter): ",
+        qwen3.join("/"),
+        cfg.voz_qwen3
+    ));
+    if qwen3.contains(&vq) {
+        cfg.voz_qwen3 = vq;
+    } else if !vq.is_empty() {
+        println!("  '{vq}' não é voz expressiva — mantendo {}", cfg.voz_qwen3);
+    }
+
     let ri = resposta(format!(
-        "ritmo da voz de IA [{}] (atual {}, enter para manter): ",
+        "ritmo das vozes de IA [{}] (atual {}, enter para manter): ",
         NOMES_RITMOS.join("/"),
         cfg.ritmo
     ));
@@ -155,6 +170,7 @@ pub fn rodar(pastas: &Pastas) -> i32 {
         }
         let voz = match cfg.engine {
             Motor::Ia => format!("voz de IA: {} ({})", cfg.voz_ia, cfg.ritmo),
+            Motor::Qwen3 => format!("voz expressiva: {} ({})", cfg.voz_qwen3, cfg.ritmo),
             Motor::Piper => format!("voz: {}", cfg.voz),
         };
         println!(

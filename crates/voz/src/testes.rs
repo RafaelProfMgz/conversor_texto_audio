@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use narrar_nucleo::caminhos::{Motor, Pastas};
 
-use crate::{audio, kokoro, modelo, piper, FalaError};
+use crate::{audio, kokoro, modelo, piper, qwen3, FalaError};
 
 const FRASE: &str = "Olá, mundo! Isto é um teste de narração em português do Brasil.";
 
@@ -128,8 +128,8 @@ fn falar_ia(
 ) -> Result<piper::Amostras, FalaError> {
     let entrada = kokoro::Entrada {
         pasta_espeak: &pasta_espeak(),
-        modelo: &modelo::caminho(pastas, modelo::ARQUIVOS[0].0),
-        vozes: &modelo::caminho(pastas, modelo::ARQUIVOS[1].0),
+        modelo: &modelo::caminho(pastas, modelo::ARQUIVOS[0].caminho),
+        vozes: &modelo::caminho(pastas, modelo::ARQUIVOS[1].caminho),
         voz,
         velocidade: 1.0,
     };
@@ -204,15 +204,18 @@ fn estilo_do_npz_tem_510_linhas() {
     let Some(pastas) = pastas_com_ia() else {
         return;
     };
-    let estilo =
-        kokoro::ler_estilo(&modelo::caminho(&pastas, modelo::ARQUIVOS[1].0), "pm_alex").unwrap();
+    let estilo = kokoro::ler_estilo(
+        &modelo::caminho(&pastas, modelo::ARQUIVOS[1].caminho),
+        "pm_alex",
+    )
+    .unwrap();
     assert_eq!(estilo.len(), 510 * 256);
     assert!(estilo.iter().any(|v| *v != 0.0));
 }
 
 #[test]
 fn tamanhos_do_modelo_ia_batem_com_a_release() {
-    let soma: u64 = modelo::ARQUIVOS.iter().map(|(_, t)| t).sum();
+    let soma: u64 = modelo::ARQUIVOS.iter().map(|a| a.tamanho).sum();
     assert_eq!(soma, 325_532_387 + 28_214_398);
     let vazia = Pastas::em(temporario("sem-modelo"));
     assert!(!modelo::instalado(&vazia));
@@ -257,7 +260,9 @@ fn cancelar_o_download_nao_deixa_arquivo_parcial() {
         modelo::baixar(&pastas, &nada, &cancelar)
     });
     assert!(matches!(r, Err(FalaError::Cancelado)));
-    let restos: Vec<_> = std::fs::read_dir(modelo::pasta(&pastas)).unwrap().collect();
+    let restos: Vec<_> = std::fs::read_dir(modelo::KOKORO.pasta(&pastas))
+        .unwrap()
+        .collect();
     assert!(restos.is_empty(), "sobrou {restos:?}");
     std::fs::remove_dir_all(&pasta).unwrap();
 }
@@ -306,7 +311,7 @@ fn wav_satura_em_vez_de_estourar() {
 }
 
 #[test]
-fn lista_as_vozes_do_piper_e_as_tres_de_ia() {
+fn lista_as_vozes_dos_tres_motores() {
     let todas = crate::vozes(&Pastas::em(raiz()));
     let ids: Vec<(&str, Motor)> = todas.iter().map(|v| (v.id.as_str(), v.motor)).collect();
     assert_eq!(
@@ -317,7 +322,9 @@ fn lista_as_vozes_do_piper_e_as_tres_de_ia() {
             ("jeff", Motor::Piper),
             ("alex", Motor::Ia),
             ("santa", Motor::Ia),
-            ("dora", Motor::Ia)
+            ("dora", Motor::Ia),
+            ("clara", Motor::Qwen3),
+            ("tomas", Motor::Qwen3)
         ]
     );
 }
@@ -389,4 +396,160 @@ fn grava_mp3_com_ffmpeg_ou_vira_wav() {
     assert!(!wav.virou_wav);
     assert_eq!(ler_wav(&wav.arquivo), (22050, 22050));
     std::fs::remove_dir_all(destino.parent().unwrap()).unwrap();
+}
+
+const TAMANHO_QWEN3: u64 = 3_150_230_015;
+
+#[test]
+fn tamanhos_do_modelo_qwen3_batem_com_a_revisao_fixada() {
+    assert_eq!(modelo::QWEN3.total(), TAMANHO_QWEN3);
+    let vazia = Pastas::em(temporario("sem-qwen3"));
+    assert!(!modelo::QWEN3.instalado(&vazia));
+    assert_eq!(modelo::QWEN3.falta_baixar(&vazia), TAMANHO_QWEN3);
+    assert!(modelo::BASE_QWEN3.contains("/resolve/177cd39e"));
+}
+
+#[test]
+fn copia_do_talker_vira_link_e_conta_como_instalado() {
+    let pasta = temporario("copias");
+    let pastas = Pastas::em(&pasta);
+    let dir = modelo::QWEN3.pasta(&pastas);
+    for a in modelo::ARQUIVOS_QWEN3.iter() {
+        let destino = dir.join(a.caminho);
+        std::fs::create_dir_all(destino.parent().unwrap()).unwrap();
+        std::fs::File::create(&destino)
+            .unwrap()
+            .set_len(a.tamanho)
+            .unwrap();
+    }
+    assert_eq!(modelo::QWEN3.falta_baixar(&pastas), 0);
+    assert!(!modelo::QWEN3.instalado(&pastas));
+    modelo::QWEN3
+        .baixar(&pastas, &nada, &AtomicBool::new(false))
+        .unwrap();
+    assert!(modelo::QWEN3.instalado(&pastas));
+    std::fs::remove_dir_all(&pasta).unwrap();
+}
+
+fn pastas_com_qwen3() -> Pastas {
+    let pastas = Pastas::em(raiz());
+    assert!(
+        modelo::QWEN3.instalado(&pastas),
+        "modelo ausente em vozes/qwen3; rode o teste de download antes"
+    );
+    pastas
+}
+
+fn falar_qwen3(pastas: &Pastas, voz: &str, texto: &str) -> Result<piper::Amostras, FalaError> {
+    let fatias = fatias_de(texto);
+    let entrada = qwen3::Entrada {
+        pasta: &modelo::QWEN3.pasta(pastas),
+        voz,
+    };
+    qwen3::falar(&entrada, &fatias, &nada, &AtomicBool::new(false))
+}
+
+fn parciais_em(pasta: &Path) -> usize {
+    std::fs::read_dir(pasta)
+        .unwrap()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| n.ends_with(".part"))
+        .count()
+}
+
+#[test]
+#[ignore = "baixa 3,1 GB da internet para vozes/qwen3"]
+fn baixa_o_modelo_qwen3() {
+    let pastas = Pastas::em(raiz());
+    let ultimo = AtomicUsize::new(0);
+    modelo::QWEN3
+        .baixar(
+            &pastas,
+            &|feito, total| {
+                assert!(feito <= total);
+                ultimo.store(feito, Ordering::Relaxed);
+            },
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+    assert!(modelo::QWEN3.instalado(&pastas));
+    assert_eq!(ultimo.load(Ordering::Relaxed) as u64, TAMANHO_QWEN3);
+    assert_eq!(parciais_em(&modelo::QWEN3.pasta(&pastas).join("int4")), 0);
+}
+
+#[test]
+#[ignore = "começa a baixar da internet e cancela"]
+fn cancelar_o_download_do_qwen3_nao_deixa_arquivo_parcial() {
+    let pasta = temporario("cancelar-qwen3");
+    let pastas = Pastas::em(&pasta);
+    let cancelar = AtomicBool::new(false);
+    let r = std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            cancelar.store(true, Ordering::Relaxed);
+        });
+        modelo::QWEN3.baixar(&pastas, &nada, &cancelar)
+    });
+    assert!(matches!(r, Err(FalaError::Cancelado)));
+    assert_eq!(
+        parciais_em(&modelo::QWEN3.pasta(&pastas).join("embeddings")),
+        0
+    );
+    std::fs::remove_dir_all(&pasta).unwrap();
+}
+
+#[test]
+#[ignore = "precisa de vozes/qwen3 (3,1 GB) e leva minutos"]
+fn qwen3_gera_wav_a_24khz_nas_duas_vozes() {
+    let pastas = pastas_com_qwen3();
+    for voz in ["clara", "tomas"] {
+        let t = Instant::now();
+        let r = falar_qwen3(&pastas, voz, FRASE).unwrap();
+        let gasto = t.elapsed().as_secs_f32();
+        assert_eq!(r.taxa, 24_000);
+        let segundos = r.dados.len() as f32 / r.taxa as f32;
+        assert!(
+            (2.0..14.0).contains(&segundos),
+            "{voz}: duração estranha: {segundos}s"
+        );
+        assert!(r.dados.iter().all(|a| a.is_finite()));
+        assert!(r.dados.iter().any(|a| a.abs() > 0.05));
+        eprintln!(
+            "qwen3 {voz}: {segundos:.1}s em {gasto:.1}s ({:.2}x, carregando o modelo)",
+            segundos / gasto
+        );
+    }
+    assert!(matches!(
+        falar_qwen3(&pastas, "inexistente", FRASE),
+        Err(FalaError::VozAusente(_))
+    ));
+}
+
+#[test]
+#[ignore = "precisa de vozes/qwen3"]
+fn qwen3_respeita_o_cancelamento() {
+    let pastas = pastas_com_qwen3();
+    let fatias = fatias_de(FRASE);
+    let entrada = qwen3::Entrada {
+        pasta: &modelo::QWEN3.pasta(&pastas),
+        voz: "clara",
+    };
+    let r = qwen3::falar(&entrada, &fatias, &nada, &AtomicBool::new(true));
+    assert!(matches!(r, Err(FalaError::Cancelado)));
+}
+
+#[test]
+#[ignore = "mede o fator de tempo real do qwen3; rode com --ignored --nocapture"]
+fn qwen3_fator_de_tempo_real() {
+    let pastas = pastas_com_qwen3();
+    falar_qwen3(&pastas, "clara", "Aquecendo.").unwrap();
+    let t = Instant::now();
+    let r = falar_qwen3(&pastas, "clara", TEXTO_LONGO).unwrap();
+    let gasto = t.elapsed().as_secs_f32();
+    let segundos = r.dados.len() as f32 / r.taxa as f32;
+    eprintln!(
+        "qwen3 ({}): {segundos:.1}s de áudio em {gasto:.1}s = {:.2}x tempo real",
+        qwen3::acelerador(),
+        segundos / gasto
+    );
 }
