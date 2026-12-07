@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[lib]
+name = "narrar_ui"
+path = "src/lib.rs"
+
 [[bin]]
 name = "narrar-ui"
 path = "src/main.rs"
@@ -11,3 +15,10 @@ path = "src/main.rs"
 [dependencies]
 narrar-nucleo.workspace = true
 narrar-voz.workspace = true
+eframe.workspace = true
+egui.workspace = true
+rfd.workspace = true
+open.workspace = true
+
+[dev-dependencies]
+egui_kittest = { version = "0.37", features = ["wgpu", "snapshot"] }
