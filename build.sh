@@ -1,45 +1,18 @@
 #!/usr/bin/env bash
-# Gera o executável do narrar para ESTA plataforma (Linux ou macOS).
-# O .exe do Windows tem de ser gerado no Windows, com build.bat — PyInstaller
-# não faz cross-compile.
+# Gera dist/narrar/ para ESTA plataforma. Precisa de cargo, cmake e um compilador C/C++.
+# O primeiro build baixa o espeak-ng e o onnxruntime (ESPEAK_NG_SOURCE=<pasta> compila offline).
 set -euo pipefail
 cd "$(dirname "$0")"
 
-PY=.venv/bin/python
+cargo build --release --locked
 
-echo "== preparando o ambiente"
-if [ ! -x "$PY" ]; then
-    if command -v uv >/dev/null; then
-        uv venv --python 3.13 .venv
-    else
-        python3 -m venv .venv
-    fi
-fi
-if command -v uv >/dev/null; then
-    uv pip install -q --python "$PY" -r requirements-build.txt
-else
-    "$PY" -m pip install -q -r requirements-build.txt
-fi
+rm -rf dist
+mkdir -p dist/narrar/{entrada,texto,saida,vozes}
+cp target/release/narrar target/release/narrar-ui dist/narrar/
+cp -r config dist/narrar/
+rm -f dist/narrar/config/config.json
+cp vozes/*.onnx vozes/*.onnx.json dist/narrar/vozes/
+cp README.md LICENSE VERSION dist/narrar/
 
-echo "== limpando build anterior"
-rm -rf build dist
-
-echo "== empacotando"
-"$PY" -m PyInstaller --noconfirm --clean narrar.spec
-
-echo "== montando as pastas de trabalho ao lado do executável"
-mkdir -p dist/narrar/{entrada,texto,saida}
-cp -r config dist/narrar/ 2>/dev/null || true
-mkdir -p dist/narrar/vozes
-for v in vozes/*.onnx vozes/*.onnx.json; do
-    [ -e "$v" ] || continue
-    case "$v" in *faber*) continue ;; esac   # faber já vai embutida
-    [ -e "dist/narrar/vozes/$(basename "$v")" ] || cp "$v" dist/narrar/vozes/
-done
-cp README.md dist/narrar/ 2>/dev/null || true
-
-echo
 echo "pronto: dist/narrar/"
-echo "  ./dist/narrar/narrar          terminal"
-echo "  ./dist/narrar/narrar-ui       janela"
 du -sh dist/narrar

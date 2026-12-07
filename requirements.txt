@@ -1,4 +1,0 @@
-# Dependências do app. Instale com:  uv pip install -r requirements.txt
-piper-tts>=1.7.0      # síntese de voz, offline
-pypdf>=6.0.0          # extração de PDF em Python puro (sem pdftotext)
-kokoro-onnx>=0.6.1    # voz de IA; o modelo (338 MB) é baixado no 1º uso

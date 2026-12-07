@@ -17,47 +17,33 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Conferir VERSION contra a tag
-        # O app se compara com a última release pelo VERSION que vai embutido
-        # no binário. Se o arquivo ficar atrasado em relação à tag, o build
-        # publicado se identifica com a versão antiga, vê a release nova e
-        # tenta atualizar para sempre. Melhor falhar aqui do que publicar isso.
+        # O binário se identifica pelo VERSION; atrasado em relação à tag, ele
+        # se veria sempre desatualizado.
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           tag="${GITHUB_REF#refs/tags/v}"
           arquivo="$(tr -d '[:space:]' < VERSION)"
           if [ "$tag" != "$arquivo" ]; then
             echo "::error::a tag é v$tag mas o arquivo VERSION diz $arquivo."
-            echo "Faça o commit do bump do VERSION antes de criar a tag."
             exit 1
           fi
-          echo "VERSION $arquivo confere com a tag v$tag"
 
-      - name: Setup Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
+      - name: Rust
+        uses: dtolnay/rust-toolchain@stable
 
-      - name: Install build deps
-        run: |
-          python -m pip install --upgrade pip
-          pip install -q -r requirements-build.txt
+      - name: Dependências de sistema
+        run: sudo apt-get update && sudo apt-get install -y cmake libxkbcommon-dev libwayland-dev
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
 
       - name: Build
         run: |
-          # Cria venv para build.sh se necessário, mas roda direto
-          PYTHON=$(which python)
-          $PYTHON -m PyInstaller --noconfirm --clean narrar.spec
-          mkdir -p dist/narrar/{entrada,texto,saida,vozes}
-          cp -r config dist/narrar/ 2>/dev/null || true
-          cp vozes/*.onnx vozes/*.onnx.json dist/narrar/vozes/ 2>/dev/null || true
-          cp README.md dist/narrar/ 2>/dev/null || true
-          # Embutida já vai no binary via spec, mas copia extras
+          ./build.sh
           tar -czf narrar-linux.tar.gz -C dist narrar
 
       - name: Create Release
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@v2
         with:
           files: narrar-linux.tar.gz
           generate_release_notes: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

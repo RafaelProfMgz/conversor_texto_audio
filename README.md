@@ -117,26 +117,17 @@ O nome do arquivo de saída é o do arquivo de entrada — `capitulo.pdf` gera
 
 ## O código
 
-Cada módulo sem saber do outro além do necessário:
+Workspace Rust com quatro crates. A janela e o terminal são duas cascas sobre o mesmo
+núcleo, então os dois modos nunca divergem.
 
-| Arquivo | O que faz | O que ele **não** sabe |
+| Crate | O que faz | O que ele **não** sabe |
 |---|---|---|
-| `lib/caminhos.py` | onde as coisas moram, config, nome livre | nada de PDF nem de áudio |
-| `lib/extrair.py` | arquivo → texto limpo | nada de Piper nem de voz |
-| `lib/prosodia.py` | conserta pontuação, corta em frases com pausa | nada de voz nem de arquivo |
-| `lib/falar.py` | escolhe o motor e grava `.mp3`/`.wav` | de onde o texto veio |
-| `lib/vozes_ia.py` | a voz de IA: baixa o modelo, fonetiza, sintetiza | onde o áudio vai ser gravado |
-| `lib/interface.py` | a janela: mostrar e receber clique | como extrair ou sintetizar |
-| `narrar` | menu de terminal, argumentos, encadeamento | idem |
-| `narrar-ui` | abre só a janela | idem |
+| `crates/nucleo` | pastas, config, extração, pronúncia, prosódia | nada de voz nem de tela |
+| `crates/voz` | Piper e Kokoro em ONNX, espeak-ng embutido, mp3 | de onde o texto veio |
+| `crates/cli` | o binário `narrar`: menu e argumentos | como sintetizar |
+| `crates/ui` | o binário `narrar-ui`, em egui, com leitor de tela | como extrair ou sintetizar |
 
-Para plugar outro formato de entrada, o único arquivo a mexer é `extrair.py`. Para somar
-um motor de voz, é um módulo novo ao lado de `vozes_ia.py` mais um ramo em `falar.py` — o
-resto do app não muda. A janela e o terminal são duas cascas sobre os mesmos módulos:
-nenhuma regra de negócio mora nelas, e é por isso que os dois modos nunca divergem.
-
-O `prosodia.py` fica fora do caminho do piper de propósito, para o comportamento de hoje
-não mudar sozinho: quem usa a normalização e as pausas é a voz de IA.
+A identidade visual (paleta "Abajur") está em `docs/identidade-visual.md`.
 
 ## O que a extração conserta
 
@@ -178,8 +169,7 @@ Três vozes pt-BR *medium*: `faber` (padrão), `cadu` e `jeff`. Roda a ~25x o te
 já vem instalado e não baixa nada. Para instalar outra voz:
 
 ```bash
-cd ~/Documentos/audio/vozes
-~/.local/share/uv/tools/piper-tts/bin/python -m piper.download_voices pt_BR-edresson-low --data-dir .
+# baixe o .onnx e o .onnx.json de huggingface.co/rhasspy/piper-voices para vozes/
 ```
 
 ### voz de IA — kokoro
@@ -213,23 +203,17 @@ por conta própria — os dois leem a 190 palavras por minuto se ninguém mandar
 
 ## Dependências
 
-| O que | Como instalar | Para que |
-|---|---|---|
-| `piper-tts` | `uv pip install -r requirements.txt` | a síntese de voz e a fonetização |
-| `kokoro-onnx` | `uv pip install -r requirements.txt` | a voz de IA |
-| `pypdf` | `uv pip install -r requirements.txt` | extração do PDF sem poppler |
-| `ffmpeg` | gerenciador de pacotes | wav → mp3 |
-| `pdftotext` | pacote `poppler-utils` | extração do PDF |
-| `ffplay` | vem com o ffmpeg | tocar o áudio pela janela |
-| `tkinter` | vem com o Python | a janela |
+| O que | Para que |
+|---|---|
+| `ffmpeg` | wav → mp3 (sem ele sai wav) |
+| `pdftotext` (`poppler-utils`) | extração do PDF; sem ele usa o leitor embutido |
+| `ffplay` | tocar o áudio pela janela |
 
-Python 3.13. As dependências ficam no `.venv` do projeto e o `./narrar` o encontra
-sozinho — não precisa ativar nada. O `tkinter` da janela vem com o Python.
+O espeak-ng e o onnxruntime vão dentro do binário. Para compilar: Rust 1.92+, cmake e
+um compilador C/C++ (veja `COMO_USAR.md`).
 
 **Rede.** A síntese é toda local: nenhuma chamada de API, nenhuma chave, nenhum áudio sai
-da máquina. A internet é usada em exatamente dois momentos, os dois avulsos e opcionais:
-procurar versão nova (pode desligar nos ajustes) e baixar o modelo da voz de IA na
-primeira vez. Fora isso, funciona com o wi-fi desligado.
+da máquina. A internet só é usada para baixar o modelo da voz de IA na primeira vez.
 
 ## Limitações
 
