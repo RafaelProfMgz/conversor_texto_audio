@@ -12,3 +12,9 @@ path = "src/main.rs"
 narrar-nucleo.workspace = true
 narrar-voz.workspace = true
 anyhow.workspace = true
+clap.workspace = true
+ctrlc.workspace = true
+indicatif.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
