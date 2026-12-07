@@ -1,10 +1,19 @@
 //! Texto em áudio, offline. Piper (rápido) e Kokoro (voz de IA), os dois em ONNX.
 //! Não sabe de tela nem de onde o texto veio.
 
+mod audio;
+mod espeak;
+mod kokoro;
+mod modelo;
+mod piper;
+#[cfg(test)]
+mod testes;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use narrar_nucleo::caminhos::{Formato, Motor, Pastas};
+use narrar_nucleo::{pronuncia, prosodia};
 
 #[derive(Debug, thiserror::Error)]
 pub enum FalaError {
@@ -55,42 +64,200 @@ pub struct Resultado {
 /// `(feito, total)` em fatias. Chamado de outra thread.
 pub type Progresso<'a> = &'a (dyn Fn(usize, usize) + Sync);
 
-pub fn vozes(_pastas: &Pastas) -> Vec<InfoVoz> {
-    todo!()
+fn capitalizar(nome: &str) -> String {
+    let mut letras = nome.chars();
+    match letras.next() {
+        Some(primeira) => primeira.to_uppercase().chain(letras).collect(),
+        None => String::new(),
+    }
 }
 
-pub fn ia_instalada(_pastas: &Pastas) -> bool {
-    todo!()
+fn modelo_piper(pastas: &Pastas, voz: &str) -> Option<PathBuf> {
+    let prefixo = format!("pt_BR-{voz}-");
+    let mut achados: Vec<PathBuf> = std::fs::read_dir(&pastas.vozes)
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(&prefixo) && n.ends_with(".onnx"))
+        })
+        .collect();
+    achados.sort();
+    achados.into_iter().next()
+}
+
+fn pasta_espeak(pastas: &Pastas) -> PathBuf {
+    pastas.vozes.join("espeak")
+}
+
+pub fn vozes(pastas: &Pastas) -> Vec<InfoVoz> {
+    let mut lista = Vec::new();
+    if let Ok(entradas) = std::fs::read_dir(&pastas.vozes) {
+        let mut nomes: Vec<String> = entradas
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter_map(|n| {
+                let resto = n.strip_prefix("pt_BR-")?.strip_suffix(".onnx")?;
+                Some(resto.rsplit_once('-')?.0.to_string())
+            })
+            .collect();
+        nomes.sort();
+        nomes.dedup();
+        for id in nomes {
+            lista.push(InfoVoz {
+                nome: capitalizar(&id),
+                id,
+                motor: Motor::Piper,
+                descricao: "Piper: rápida e leve".into(),
+            });
+        }
+    }
+    for (id, _) in kokoro::VOZES {
+        let feminina = kokoro::voz_do_modelo(id).is_some_and(|m| m.starts_with("pf_"));
+        lista.push(InfoVoz {
+            id: (*id).into(),
+            nome: capitalizar(id),
+            motor: Motor::Ia,
+            descricao: format!(
+                "Voz de IA (Kokoro), {}",
+                if feminina { "feminina" } else { "masculina" }
+            ),
+        });
+    }
+    lista
+}
+
+pub fn ia_instalada(pastas: &Pastas) -> bool {
+    modelo::instalado(pastas)
 }
 
 /// Bytes que ainda faltam baixar do modelo da voz de IA.
-pub fn ia_falta_baixar(_pastas: &Pastas) -> u64 {
-    todo!()
+pub fn ia_falta_baixar(pastas: &Pastas) -> u64 {
+    modelo::falta_baixar(pastas)
 }
 
+/// O progresso aqui é em bytes: `(baixados, total)`.
 pub fn baixar_ia(
-    _pastas: &Pastas,
-    _progresso: Progresso,
-    _cancelar: &AtomicBool,
+    pastas: &Pastas,
+    progresso: Progresso,
+    cancelar: &AtomicBool,
 ) -> Result<(), FalaError> {
-    todo!()
+    modelo::baixar(pastas, progresso, cancelar)
 }
 
 /// Gera o áudio. Pode ser chamada de uma thread de trabalho; reaproveita o modelo carregado.
 pub fn sintetizar(
-    _pastas: &Pastas,
-    _pedido: &Pedido,
-    _progresso: Progresso,
-    _cancelar: &AtomicBool,
+    pastas: &Pastas,
+    pedido: &Pedido,
+    progresso: Progresso,
+    cancelar: &AtomicBool,
 ) -> Result<Resultado, FalaError> {
-    todo!()
+    let (texto, trocas) = if pedido.pronuncia.is_empty() {
+        (pedido.texto.clone(), 0)
+    } else {
+        pronuncia::aplicar(&pedido.texto, &pedido.pronuncia)
+    };
+    if texto.trim().is_empty() {
+        return Err(FalaError::TextoVazio);
+    }
+
+    let espeak = pasta_espeak(pastas);
+    let (amostras, emendas) = match pedido.motor {
+        Motor::Piper => {
+            let modelo = modelo_piper(pastas, &pedido.voz).ok_or_else(|| {
+                FalaError::VozAusente(format!("{} (em {})", pedido.voz, pastas.vozes.display()))
+            })?;
+            (
+                piper::falar(&espeak, &modelo, &texto, progresso, cancelar)?,
+                0,
+            )
+        }
+        Motor::Ia => {
+            if kokoro::voz_do_modelo(&pedido.voz).is_none() {
+                return Err(FalaError::VozAusente(pedido.voz.clone()));
+            }
+            if !prosodia::NOMES_RITMOS.contains(&pedido.ritmo.as_str()) {
+                return Err(FalaError::Outro(format!(
+                    "ritmo '{}' não existe (use: {})",
+                    pedido.ritmo,
+                    prosodia::NOMES_RITMOS.join(", ")
+                )));
+            }
+            if !modelo::instalado(pastas) {
+                return Err(FalaError::ModeloIaAusente);
+            }
+            let ritmo = prosodia::ritmo(&pedido.ritmo);
+            let (fatias, emendas) = prosodia::preparar(&texto, &ritmo, prosodia::LIMITE);
+            if fatias.is_empty() {
+                return Err(FalaError::TextoVazio);
+            }
+            let fatias: Vec<kokoro::Fatia> = fatias
+                .iter()
+                .map(|f| kokoro::Fatia {
+                    texto: &f.texto,
+                    pausa_depois: f.pausa_depois,
+                })
+                .collect();
+            let entrada = kokoro::Entrada {
+                pasta_espeak: &espeak,
+                modelo: &modelo::caminho(pastas, modelo::ARQUIVOS[0].0),
+                vozes: &modelo::caminho(pastas, modelo::ARQUIVOS[1].0),
+                voz: &pedido.voz,
+                velocidade: ritmo.velocidade,
+            };
+            let amostras = kokoro::falar(&entrada, &fatias, progresso, cancelar)?;
+            (amostras, emendas)
+        }
+    };
+
+    gravar(&pedido.destino, pedido, &amostras, &texto, trocas, emendas)
+}
+
+fn gravar(
+    destino: &Path,
+    pedido: &Pedido,
+    amostras: &piper::Amostras,
+    texto: &str,
+    trocas: usize,
+    emendas: usize,
+) -> Result<Resultado, FalaError> {
+    if let Some(pai) = destino.parent() {
+        std::fs::create_dir_all(pai)
+            .map_err(|e| FalaError::Outro(format!("não criei {}: {e}", pai.display())))?;
+    }
+    let quer_mp3 = pedido.formato == Formato::Mp3;
+    let virou_wav = quer_mp3 && !audio::tem_ffmpeg();
+    let arquivo = destino.with_extension(if quer_mp3 && !virou_wav { "mp3" } else { "wav" });
+
+    if quer_mp3 && !virou_wav {
+        let temporario = arquivo.with_extension("wav.tmp");
+        let feito = audio::gravar_wav(&amostras.dados, amostras.taxa, &temporario)
+            .and_then(|_| audio::para_mp3(&temporario, &arquivo, pedido.qualidade_mp3));
+        let _ = std::fs::remove_file(&temporario);
+        feito?;
+    } else {
+        audio::gravar_wav(&amostras.dados, amostras.taxa, &arquivo)?;
+    }
+
+    let kb = std::fs::metadata(&arquivo)
+        .map(|m| m.len() / 1024)
+        .unwrap_or(0);
+    Ok(Resultado {
+        segundos: amostras.dados.len() as f32 / amostras.taxa as f32,
+        kb,
+        palavras: texto.split_whitespace().count(),
+        trocas_de_pronuncia: trocas,
+        emendas_de_pontuacao: emendas,
+        virou_wav,
+        arquivo,
+    })
 }
 
 pub fn tem_ffmpeg() -> bool {
-    todo!()
+    audio::tem_ffmpeg()
 }
 
 /// Toca sem travar quem chamou (ffplay, ou o player do sistema).
-pub fn tocar(_arquivo: &Path) -> bool {
-    todo!()
+pub fn tocar(arquivo: &Path) -> bool {
+    audio::tocar(arquivo)
 }

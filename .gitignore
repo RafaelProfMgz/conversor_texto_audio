@@ -17,3 +17,4 @@ config/config.json
 
 # Rust
 target/
+vozes/espeak/

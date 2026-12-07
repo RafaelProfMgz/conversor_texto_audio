@@ -6,7 +6,7 @@ members = ["crates/nucleo", "crates/voz", "crates/cli", "crates/ui"]
 version = "0.4.0"
 edition = "2021"
 license = "MIT"
-rust-version = "1.85"
+rust-version = "1.92"
 
 [workspace.dependencies]
 narrar-nucleo = { path = "crates/nucleo" }
@@ -20,6 +20,10 @@ clap = { version = "4", features = ["derive"] }
 indicatif = "0.18"
 pdf-extract = "0.12"
 ctrlc = "3"
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "tracing", "download-binaries", "tls-rustls", "api-31"] }
+hound = "3"
+ureq = "3"
+unicode-normalization = "0.1"
 
 [profile.release]
 opt-level = 3
