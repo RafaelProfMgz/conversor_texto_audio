@@ -3,6 +3,14 @@
 PDF, Markdown e texto em áudio, com voz pt-BR, **tudo offline**. Nada sai da máquina:
 o Piper roda local e não existe chamada de API em nenhum ponto.
 
+## Instalar no Linux
+
+1. Baixe o arquivo `narrar-instalador-linux-x86_64.tar` na página de [releases](https://github.com/RafaelProfMgz/conversor_texto_audio/releases).
+2. Extraia o arquivo e abra **Instalar-Narrar**. Se o gerenciador de arquivos não abrir o assistente, execute `./Instalar-Narrar` na pasta extraída.
+3. Clique em **Avançar**, confirme a pasta e clique em **Instalar**. Com a opção de atalho marcada, o Narrar aparece no menu de aplicativos.
+
+O assistente instala na sua conta e funciona sem internet. Para reutilizá-lo em outro projeto, consulte o [guia do instalador](crates/installer/README.md).
+
 ## Dois jeitos de usar
 
 O mesmo app roda pela janela ou pelo terminal — os dois caminhos chamam exatamente o
@@ -63,7 +71,7 @@ narrar
 └────────────────────────────────────────────────────
 ```
 
-Também roda direto, sem menu. Está ligado no `PATH`, então funciona de qualquer pasta:
+Também roda direto, sem menu. Os exemplos assumem que `narrar` está no `PATH`. Se você usou o assistente, entre na pasta escolhida e use `./narrar`:
 
 ```bash
 narrar capitulo.pdf              # narra; procura em entrada/ se o nome for solto

@@ -14,5 +14,9 @@ rm -f dist/narrar/config/config.json
 cp vozes/*.onnx vozes/*.onnx.json dist/narrar/vozes/
 cp README.md LICENSE VERSION dist/narrar/
 
+if [[ "$(uname -s)" == Linux ]]; then
+    ./scripts/empacotar-instalador.sh
+fi
+
 echo "pronto: dist/narrar/"
 du -sh dist/narrar
