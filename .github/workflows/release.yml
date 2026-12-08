@@ -45,5 +45,7 @@ jobs:
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
-          files: narrar-linux.tar.gz
+          files: |
+            narrar-linux.tar.gz
+            dist/narrar-instalador-linux-*.tar
           generate_release_notes: true
